@@ -1,0 +1,155 @@
+import { openDB, type DBSchema } from 'idb';
+import { registerPlugin } from '@capacitor/core';
+import { native } from './native';
+import type { Project, Chapter } from '../types';
+import { book, merge, type Book, type Notes } from '../utils/bookSync';
+
+export interface ShelfEntry extends Project {
+  notes?: Notes;
+  contents: { id: string; title: string }[];
+  opened: number;
+}
+interface Library extends DBSchema {
+  shelf: { key: string; value: ShelfEntry };
+  chapters: { key: [string, string]; value: Chapter };
+}
+const database = openDB<Library>('lingua-reader', 1, {
+  upgrade(db) {
+    db.createObjectStore('shelf', { keyPath: 'id' });
+    db.createObjectStore('chapters', { keyPath: ['projectId', 'id'] });
+  },
+});
+const sqlite = registerPlugin<{
+  access(args: {action:string;project?:string;id?:string;offset?:number;entry?:ShelfEntry;rows?:Chapter[]}): Promise<{
+    ready:boolean;entries:ShelfEntry[];row?:Chapter;rows:Chapter[];
+  }>;
+}>('Library');
+async function sqlRows(project:string) {
+  const rows:Chapter[]=[];
+  for (;;) {
+    const page=await sqlite.access({action:'page',project,offset:rows.length});
+    if (!page.rows.length) return rows;
+    rows.push(...page.rows);
+  }
+}
+async function migrate() {
+  if ((await sqlite.access({action:'ready'})).ready) return;
+  const db=await database;
+  for (const entry of await db.getAll('shelf')) {
+    const project=entry.id;
+    const rows=await db.getAll('chapters',range(project));
+    for (let i=0;i<rows.length;i+=20) {
+      await sqlite.access({action:'save',project,rows:rows.slice(i,i+20)});
+    }
+    const copied=await sqlRows(project);
+    if (copied.length!==rows.length || copied.some((c,i)=>c.id!==rows[i].id || c.originalText!==rows[i].originalText || c.translatedText!==rows[i].translatedText)) {
+      throw Error('SQLite migration verification failed. Original books retained.');
+    }
+    await sqlite.access({action:'save',project,entry});
+  }
+  await sqlite.access({action:'finish'});
+}
+let initialized=false;
+let tail=Promise.resolve();
+function serial<T>(fn:()=>Promise<T>) {
+  const result=tail.then(async()=>{
+    if (!initialized) { await migrate(); initialized=true; }
+    return fn();
+  });
+  tail=result.then(()=>{},()=>{});
+  return result;
+}
+export async function list() {
+  if (native) return serial(async()=> (await sqlite.access({action:'list'})).entries.sort((a,b)=>b.opened-a.opened));
+  return (await (await database).getAll('shelf')).sort((a, b) => b.opened - a.opened);
+}
+const range = (id: string) => IDBKeyRange.bound([id, ''], [id, '\uffff']);
+
+export async function store(incoming: Book) {
+  if (native) return serial(async()=>{
+    const project=incoming.project.id;
+    const result=merge(await sqlRows(project),incoming);
+    const notes=result.notes ?? (await sqlite.access({action:'list'})).entries.find(e=>e.id===project)?.notes;
+    const entry={...result.project,notes,opened:Date.now(),contents:result.chapters.map(({id,title})=>({id,title}))};
+    await sqlite.access({action:'save',project,entry,rows:result.chapters});
+    return entry;
+  });
+  const tx = (await database).transaction(['shelf', 'chapters'], 'readwrite');
+  const chapters = tx.objectStore('chapters');
+  const result = merge(await chapters.getAll(range(incoming.project.id)), incoming);
+  const notes = result.notes ?? (await tx.objectStore('shelf').get(result.project.id))?.notes;
+  const entry = { ...result.project, notes, opened: Date.now(), contents: result.chapters.map(({ id, title }) => ({ id, title })) };
+  await Promise.all([tx.done, tx.objectStore('shelf').put(entry), ...result.chapters.map(c => chapters.put(c))]);
+  return entry;
+}
+export async function snapshot(entry: ShelfEntry) {
+  if (native) return serial(async()=>({...book(entry,await sqlRows(entry.id)),notes:entry.notes}));
+  return { ...book(entry, await (await database).getAll('chapters', range(entry.id))), notes: entry.notes };
+}
+export async function saveNotes(entry: ShelfEntry, notes: Notes) {
+  const updated = { ...entry, notes };
+  if (native) return serial(async()=>{await sqlite.access({action:'save',project:entry.id,entry:updated});return updated;});
+  await (await database).put('shelf', updated);
+  return updated;
+}
+export async function batchRows(entry: ShelfEntry, start: number, count: number) {
+  const db = await database;
+  const rows: Chapter[] = [];
+  for (let i = start; i < entry.contents.length && rows.length < count; i++) {
+    const id=entry.contents[i].id;
+    const row = native ? await serial(async()=> (await sqlite.access({action:'chapter',project:entry.id,id})).row) : await db.get('chapters', [entry.id,id]);
+    if (row?.originalText.trim() && !row.translatedText.trim()) rows.push(row);
+  }
+  return rows;
+}
+export type BatchResult = Pick<Chapter, 'projectId'|'id'|'updatedAt'> & { text: string };
+export async function applyBatch(result: BatchResult) {
+  if (native) return serial(async()=>{
+    const project=result.projectId;
+    const {row}=await sqlite.access({action:'chapter',project,id:result.id});
+    if(!row || row.updatedAt!==result.updatedAt || row.translatedText.trim()) return;
+    const updated={...row,translatedText:result.text,updatedAt:Math.max(Date.now(),row.updatedAt+1)};
+    await sqlite.access({action:'save',project,rows:[updated]});
+    return updated;
+  });
+  const tx = (await database).transaction('chapters', 'readwrite');
+  const row = await tx.store.get([result.projectId, result.id]);
+  if (!row || row.updatedAt !== result.updatedAt || row.translatedText.trim()) return;
+  const updated = { ...row, translatedText: result.text, updatedAt: Math.max(Date.now(), row.updatedAt+1) };
+  await tx.store.put(updated);
+  await tx.done;
+  return updated;
+}
+export async function remove(id: string) {
+  if (native) return serial(async()=>{await sqlite.access({action:'remove',project:id});});
+  const tx = (await database).transaction(['shelf', 'chapters'], 'readwrite');
+  await Promise.all([tx.done, tx.objectStore('shelf').delete(id), tx.objectStore('chapters').delete(range(id))]);
+}
+export async function openChapter(entry: ShelfEntry, index: number) {
+  if (native) return serial(async()=>{
+    const project=entry.id;
+    const {row:chapter}=await sqlite.access({action:'chapter',project,id:entry.contents[index].id});
+    if(!chapter) throw Error('Chapter unavailable. Reimport the book.');
+    const current={...entry,lastChapterId:chapter.id,lastChapterTitle:chapter.title,opened:Date.now()};
+    await sqlite.access({action:'save',project,entry:current});
+    return {current,chapter,index};
+  });
+  const db = await database;
+  const chapter = await db.get('chapters', [entry.id, entry.contents[index].id]);
+  if (!chapter) throw Error('Chapter unavailable. Reimport the book.');
+  const current = { ...entry, lastChapterId: chapter.id, lastChapterTitle: chapter.title, opened: Date.now() };
+  await db.put('shelf', current);
+  return { current, chapter, index };
+}
+export async function saveTranslation(chapter: Chapter, translatedText: string) {
+  const updated = { ...chapter, translatedText, updatedAt: Math.max(Date.now(), chapter.updatedAt + 1) };
+  if (native) return serial(async()=>{
+    const project=chapter.projectId;
+    const {row}=await sqlite.access({action:'chapter',project,id:chapter.id});
+    if(row?.updatedAt!==chapter.updatedAt) throw Error('Chapter changed. Reopen it and retry.');
+    await sqlite.access({action:'save',project,rows:[updated]});
+    return updated;
+  });
+  await (await database).put('chapters', updated);
+  return updated;
+}
