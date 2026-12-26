@@ -65,6 +65,7 @@ public class LibraryPlugin extends Plugin {
                 }
                 out.put("rows",page); break;
             case "save":
+                if(args.has("id") && !args.isNull("id")) db.delete("chapters","project=? AND id=?",new String[]{project,args.getString("id")});
                 JSONObject entry=args.optJSONObject("entry");
                 if(entry!=null) {
                     if(!project.equals(entry.getString("id"))) throw new JSONException("Wrong book");

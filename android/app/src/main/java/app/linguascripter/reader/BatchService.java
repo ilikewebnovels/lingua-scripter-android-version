@@ -29,7 +29,7 @@ public class BatchService extends Service {
         return provider + ":" + endpoint;
     }
     static synchronized void start(Context c, JSONObject data) throws Exception {
-        if (running || !results(c).getAll().isEmpty() || data.getJSONArray("rows").length() > 20 ||
+        if (running || !results(c).getAll().isEmpty() || data.getJSONArray("rows").length() == 0 ||
             ReaderPlugin.loadKey(c, vaultId(data)).isEmpty()) throw new Exception();
         running = true; cancelled = false; job = data; message = "Starting batch";
         try { ContextCompat.startForegroundService(c, new Intent(c, BatchService.class)); }
@@ -77,8 +77,9 @@ public class BatchService extends Service {
             for (; done < rows.length() && !cancelled; done++) {
                 progress("Translating " + (done+1) + " of " + rows.length());
                 JSONObject row = rows.getJSONObject(done);
-                String text = request(provider, key, job.getString("model"), row.getString("prompt"), job.optString("endpoint"));
-                row.remove("prompt"); row.put("text", text);
+                String text = request(provider, key, job.getString("model"), row.getJSONObject("body"), job.optString("endpoint"));
+                if(cancelled) break;
+                row.remove("body"); row.put("text", text);
                 if (!results(this).edit().putString(row.getString("id"), row.toString()).commit()) throw new IOException();
             }
         } catch(Exception e) { outcome = "Stopped: check network, model, quota and key"; }
@@ -89,7 +90,7 @@ public class BatchService extends Service {
             }
         }
     }
-    private static String request(String provider, String key, String model, String prompt, String customUrl) throws Exception {
+    private static String request(String provider, String key, String model, JSONObject body, String customUrl) throws Exception {
         boolean gemini = provider.equals("Gemini");
         String endpoint = switch(provider) {
             case "Gemini" -> "https://generativelanguage.googleapis.com/v1beta/models/" + android.net.Uri.encode(model) + ":generateContent";
@@ -105,9 +106,6 @@ public class BatchService extends Service {
             conn.setConnectTimeout(15000); conn.setReadTimeout(180000); conn.setInstanceFollowRedirects(false);
             conn.setDoOutput(true); conn.setRequestProperty("Content-Type", "application/json");
             conn.setRequestProperty(gemini ? "x-goog-api-key" : "Authorization", gemini ? key : "Bearer " + key);
-            JSONObject body = new JSONObject();
-            if (gemini) body.put("contents", new JSONArray().put(new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", prompt)))));
-            else body.put("model", model).put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", prompt)));
             if (cancelled) throw new IOException();
             try (OutputStream out = conn.getOutputStream()) { out.write(body.toString().getBytes(StandardCharsets.UTF_8)); }
             JSONObject answer = Wireless.read(conn).getJSONArray(gemini ? "candidates" : "choices").getJSONObject(0);

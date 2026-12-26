@@ -13,6 +13,83 @@ import org.json.*;
 
 @CapacitorPlugin(name="Reader")
 public class ReaderPlugin extends Plugin {
+    private volatile javax.net.ssl.HttpsURLConnection active;
+    private volatile boolean stopped;
+    @PluginMethod public void stop(PluginCall call) {
+        stopped=true;
+        var conn=active;
+        if(conn!=null) new Thread(conn::disconnect).start();
+        call.resolve();
+    }
+    @PluginMethod public void generate(PluginCall call) {
+        stopped=false;
+        new Thread(()->{
+            try {
+                boolean gemini=call.getBoolean("gemini",false);
+                var conn=(javax.net.ssl.HttpsURLConnection)new java.net.URL(call.getString("url")).openConnection();
+                active=conn;
+                conn.setConnectTimeout(15000); conn.setReadTimeout(180000); conn.setInstanceFollowRedirects(false);
+                conn.setDoOutput(true); conn.setRequestProperty("Content-Type","application/json");
+                String key=call.getString("key");
+                conn.setRequestProperty(gemini?"x-goog-api-key":"Authorization",gemini?key:"Bearer "+key);
+                if(stopped) throw new java.io.IOException();
+                try(var out=conn.getOutputStream()){out.write(call.getObject("body").toString().getBytes(StandardCharsets.UTF_8));}
+                StringBuilder text=new StringBuilder();
+                boolean stream=call.getBoolean("stream",false), finished=false;
+                try(var input=new java.io.BufferedReader(new java.io.InputStreamReader(conn.getInputStream(),StandardCharsets.UTF_8))){
+                    String line;
+                    while(!stopped && (line=input.readLine())!=null){
+                        if(!stream){text.append(line);continue;}
+                        if(!line.startsWith("data:")) continue;
+                        String data=line.substring(5).trim();
+                        if(data.equals("[DONE]")) break;
+                        if(data.isEmpty()) continue;
+                        var choices=new JSONObject(data).optJSONArray(gemini?"candidates":"choices");
+                        if(choices==null || choices.length()==0) continue;
+                        var choice=choices.getJSONObject(0);
+                        String part=extract(choice,gemini,true);
+                        if(!part.isEmpty()){
+                            text.append(part);
+                            JSObject chunk=new JSObject();chunk.put("text",part);notifyListeners("delta",chunk);
+                        }
+                        if(done(choice,gemini)){finished=true;break;}
+                    }
+                }
+                if(!stream){
+                    var choice=new JSONObject(text.toString()).getJSONArray(gemini?"candidates":"choices").getJSONObject(0);
+                    finished=done(choice,gemini);text=new StringBuilder(extract(choice,gemini,false));
+                }
+                if(stopped || !finished || text.toString().trim().isEmpty()) throw new java.io.IOException();
+                JSObject result=new JSObject();result.put("text",text.toString());call.resolve(result);
+            } catch(Exception e){call.reject(stopped?"Stopped.":"Incomplete response. Check connection, model, key, settings and quota.");}
+            finally {var c=active;active=null;if(c!=null)c.disconnect();}
+        }).start();
+    }
+    private static boolean done(JSONObject c,boolean gemini){return gemini?"STOP".equals(c.optString("finishReason")):"stop".equals(c.optString("finish_reason"));}
+    private static String extract(JSONObject c,boolean gemini,boolean stream)throws Exception{
+        if(!gemini){var msg=c.optJSONObject(stream?"delta":"message");return msg==null||msg.isNull("content")?"":msg.getString("content");}
+        var content=c.optJSONObject("content");var parts=content==null?null:content.optJSONArray("parts");
+        StringBuilder text=new StringBuilder();
+        if(parts!=null) for(int i=0;i<parts.length();i++){var p=parts.getJSONObject(i);if(!p.optBoolean("thought"))text.append(p.optString("text",""));}
+        return text.toString();
+    }
+    private android.webkit.WebView printView;
+    @PluginMethod public void print(PluginCall call){
+        getActivity().runOnUiThread(()->{
+            if(printView!=null)printView.destroy();
+            printView=new android.webkit.WebView(getActivity());
+            printView.getSettings().setBlockNetworkLoads(true);
+            printView.getSettings().setAllowFileAccess(false);
+            printView.setWebViewClient(new android.webkit.WebViewClient(){
+                @Override public void onPageFinished(android.webkit.WebView view,String url){
+                    String title=call.getString("title");
+                    getActivity().getSystemService(android.print.PrintManager.class).print(title,view.createPrintDocumentAdapter(title),new android.print.PrintAttributes.Builder().build());
+                    call.resolve();
+                }
+            });
+            printView.loadDataWithBaseURL(null,call.getString("html"),"text/html","UTF-8",null);
+        });
+    }
     private static final String ALIAS = "lingua.provider.v1";
     private static synchronized SecretKey master() throws Exception {
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");

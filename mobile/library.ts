@@ -69,16 +69,16 @@ export async function store(incoming: Book) {
   if (native) return serial(async()=>{
     const project=incoming.project.id;
     const result=merge(await sqlRows(project),incoming);
-    const notes=result.notes ?? (await sqlite.access({action:'list'})).entries.find(e=>e.id===project)?.notes;
-    const entry={...result.project,notes,opened:Date.now(),contents:result.chapters.map(({id,title})=>({id,title}))};
+    const existing=(await sqlite.access({action:'list'})).entries.find(e=>e.id===project);
+    const entry={...result.project,profilePic:existing?.profilePic,notes:result.notes??existing?.notes,opened:Date.now(),contents:result.chapters.map(({id,title})=>({id,title}))};
     await sqlite.access({action:'save',project,entry,rows:result.chapters});
     return entry;
   });
   const tx = (await database).transaction(['shelf', 'chapters'], 'readwrite');
   const chapters = tx.objectStore('chapters');
   const result = merge(await chapters.getAll(range(incoming.project.id)), incoming);
-  const notes = result.notes ?? (await tx.objectStore('shelf').get(result.project.id))?.notes;
-  const entry = { ...result.project, notes, opened: Date.now(), contents: result.chapters.map(({ id, title }) => ({ id, title })) };
+  const existing=await tx.objectStore('shelf').get(result.project.id);
+  const entry = { ...result.project, profilePic:existing?.profilePic, notes:result.notes??existing?.notes, opened: Date.now(), contents: result.chapters.map(({ id, title }) => ({ id, title })) };
   await Promise.all([tx.done, tx.objectStore('shelf').put(entry), ...result.chapters.map(c => chapters.put(c))]);
   return entry;
 }
@@ -102,19 +102,19 @@ export async function batchRows(entry: ShelfEntry, start: number, count: number)
   }
   return rows;
 }
-export type BatchResult = Pick<Chapter, 'projectId'|'id'|'updatedAt'> & { text: string };
+export type BatchResult = Pick<Chapter, 'projectId'|'id'|'updatedAt'> & { text: string; replace?:boolean };
 export async function applyBatch(result: BatchResult) {
   if (native) return serial(async()=>{
     const project=result.projectId;
     const {row}=await sqlite.access({action:'chapter',project,id:result.id});
-    if(!row || row.updatedAt!==result.updatedAt || row.translatedText.trim()) return;
+    if(!row || row.updatedAt!==result.updatedAt || (!result.replace && row.translatedText.trim())) return;
     const updated={...row,translatedText:result.text,updatedAt:Math.max(Date.now(),row.updatedAt+1)};
     await sqlite.access({action:'save',project,rows:[updated]});
     return updated;
   });
   const tx = (await database).transaction('chapters', 'readwrite');
   const row = await tx.store.get([result.projectId, result.id]);
-  if (!row || row.updatedAt !== result.updatedAt || row.translatedText.trim()) return;
+  if (!row || row.updatedAt !== result.updatedAt || (!result.replace && row.translatedText.trim())) return;
   const updated = { ...row, translatedText: result.text, updatedAt: Math.max(Date.now(), row.updatedAt+1) };
   await tx.store.put(updated);
   await tx.done;
@@ -150,6 +150,38 @@ export async function saveTranslation(chapter: Chapter, translatedText: string) 
     await sqlite.access({action:'save',project,rows:[updated]});
     return updated;
   });
-  await (await database).put('chapters', updated);
+  const tx=(await database).transaction('chapters','readwrite');
+  if ((await tx.store.get([chapter.projectId,chapter.id]))?.updatedAt!==chapter.updatedAt) throw Error('Chapter changed. Reopen it and retry.');
+  await tx.store.put(updated);
+  await tx.done;
   return updated;
+}
+
+// Commit shelf metadata and edited rows together, without rewriting unrelated chapters.
+export async function revise(entry:ShelfEntry, changes:Chapter[], deleted?:string) {
+  const ids=new Set(entry.contents.map(c=>c.id));
+  const titles=new Map(changes.map(c=>[c.id,c.title]));
+  const contents=entry.contents.filter(c=>c.id!==deleted).map(c=>({...c,title:titles.get(c.id)??c.title}));
+  for(const {id,title} of changes) if(!ids.has(id)) contents.push({id,title});
+  if(!contents.length || !entry.name.trim() || changes.some(c=>c.projectId!==entry.id || !c.title.trim())) throw Error('Keep a named book with at least one chapter.');
+  const last=contents.find(c=>c.id===entry.lastChapterId)??contents[0];
+  const next={...entry,contents,lastChapterId:last.id,lastChapterTitle:last.title,updatedAt:Math.max(Date.now(),entry.updatedAt+1)};
+  const rows=changes.map(c=>({...c,updatedAt:Math.max(Date.now(),c.updatedAt+1)}));
+  const project=entry.id;
+  const check=(c:Chapter,old?:Chapter)=>{
+    if(ids.has(c.id)?old?.updatedAt!==c.updatedAt:!!old) throw Error('Chapter changed. Reopen the book before editing.');
+  };
+  if(native) return serial(async()=>{
+    for(const c of changes) if(ids.has(c.id)) check(c,(await sqlite.access({action:'chapter',project,id:c.id})).row);
+    await sqlite.access({action:'save',project,entry:next,rows,id:deleted});
+    return next;
+  });
+  const tx=(await database).transaction(['chapters','shelf'],'readwrite');
+  const chapters=tx.objectStore('chapters');
+  for(const c of changes) check(c,await chapters.get([project,c.id]));
+  if(deleted) await chapters.delete([project,deleted]);
+  for(const row of rows) await chapters.put(row);
+  await tx.objectStore('shelf').put(next);
+  await tx.done;
+  return next;
 }

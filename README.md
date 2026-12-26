@@ -6,11 +6,18 @@ Open a chapter, tap **Translate chapter** and choose **OpenAI-compatible**. Ente
 
 Install Node.js 22 and run `npm ci`, then `npm run mobile:test`. Use `npm run mobile:dev` for a preview with an isolated IndexedDB library. Native SQLite, sharing and provider requests require Android. The [Windows app](https://github.com/ilikewebnovels/lingua-scripter-pc-version) is optional.
 
-## Build an APK
+## Android 1.6
+
+- **Library tools** creates a book with a blank chapter, shows statistics and shares a plain-text backup of all books, chapters, reading positions and notes. Restore from this menu. Books already on the shelf restore as copies. Backups exclude credentials, local covers, presets and cached translations. Restore is per book; a storage failure may leave a partial restore.
+- **+** previews TXT and EPUB imports. Choose chapters like `1, 4-8`, edit titles and append to an existing book or start a new one. Use **Chapter editor & export** to edit both texts, rename a book, manage chapters, replace exact text, export EPUB or choose Save as PDF in the Android print dialog. Deletions are local. Sync may restore chapters from another device.
+- **Translate chapter** includes model discovery, a paid connection test, source language, system instructions, optional sampling and reasoning controls, provider order for OpenRouter, and presets without API keys. Model support varies. Single translations can stream or reuse a matching local cache. Clear the cache separately when removing sensitive books. Character analysis is optional and costs one extra request per chapter. Keep the app open for character and glossary preparation.
+- **Reading preferences** includes font, color, side-by-side text, character highlighting and a distraction-free layout. Token counts use approximate character ratios, not provider billing data.
 
 **Auto Glossary** (1.5): Under Translate chapter, turn on Auto Glossary to add new terms that appear at least three times in the original chapter or across the selected batch. Off by default. Manual editing works in either mode. Keep the app open for preparation: each chapter and matching term names go to the translation model or your separate glossary model in one extra request before translation. Provider fees may apply. Scans cover places, organizations, abilities, techniques, items, artifacts, ranks, titles and other special terms. Existing terms, character names and conflicting translations are skipped without prompting. Additions are saved with the book and included in sync. Background translation starts after scanning.
 
 Starting with 1.4, the library checks the latest stable GitHub release at launch and every six hours while active. Matching APKs download automatically on unmetered networks. Tap Download to use mobile data, or Install to review the Android prompt. If asked, allow this app to install updates and tap Install again. The app verifies the GitHub digest, package, higher version code and matching signing certificate. Keep publishing `vX.Y` or `vX.Y.Z` releases with both `Lingua-Scripter-X.Y-release.apk` and `Lingua-Scripter-X.Y-debug.apk` using the original keys.
+
+## Build an APK
 
 On Windows use JDK 21, Android SDK platform 35 and Build Tools 35.0.0, with JAVA_HOME and ANDROID_HOME set. Run `npm run android:build`. The debug APK is `android/app/build/outputs/apk/debug/app-debug.apk`. Alternatively use `npm run android:sync` then `npx cap open android` to run on a device through Android Studio.
 
@@ -34,6 +41,6 @@ Open the Windows app. On the same private network select a nonempty book under B
 
 ## Translation and signing
 
-Under Glossary & characters save the names and terms to include when matched. Translation sends matching notes and chapter text to the chosen provider. Save key uses Android Keystore-backed encryption; Forget key removes that provider's stored key. Background batches require a saved key and process 1–20 untranslated chapters sequentially. Allow notifications for progress and cancellation. Completed translations are collected on resume. Android may stop unfinished work; rerun the batch to skip saved chapters.
+Under Glossary & characters save the names and terms to include when matched. Translation sends matching notes and chapter text to the chosen provider. Save key uses Android Keystore-backed encryption; Forget key removes that provider's stored key. Background batches require a saved key. Choose a count, a range or all chapters. Saved translations are skipped unless retranslation is enabled. Large selections use more memory and provider quota. Allow notifications for progress and cancellation. Completed translations are collected on resume. Android may stop unfinished work; rerun with retranslation disabled to skip saved chapters.
 
 On this Windows installation run `npm run android:sync` then `powershell -File android/build-local.ps1` with the local toolchain in `node_modules/.lingua-build`. A clean npm install can remove that toolchain. The release identity is stored outside Git in `%USERPROFILE%\.android\lingua-scripter`. Protect the keystore and maintain a recoverable password backup: the DPAPI password file depends on the original Windows user profile. Future updates need the same signing key and a higher version code.

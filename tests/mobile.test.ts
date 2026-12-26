@@ -6,6 +6,50 @@ import { store, openChapter, list, saveTranslation, snapshot, remove } from '../
 import { applyBatch, batchRows, saveNotes } from '../mobile/library';
 import { combine } from '../mobile/sync';
 import { compatibleEndpoint, promptFor, translate } from '../mobile/translation';
+import { defaults, payload, memoryId } from '../mobile/translation';
+import { blank, selectRows, restoreBooks, stats } from '../mobile/tools';
+import { revise } from '../mobile/library';
+
+test('local cover survives PC transfer and remains private',async()=>{
+  const b=blank('Cover');const entry=await store(b);
+  await revise({...entry,profilePic:'local-cover'},[]);
+  const merged=await store(b);
+  assert.equal(merged.profilePic,'local-cover');
+  assert.equal((await snapshot(merged)).project.profilePic,undefined);
+  await remove(entry.id);
+});
+test('ranges preserve order, remove duplicates and reject invalid bounds',()=>{
+  const rows=Array.from({length:101},(_,i)=>i+1);
+  assert.deepEqual(selectRows(rows,'5, 1, 3–5'),[1,3,4,5]);
+  assert.equal(selectRows(rows,'1-101').length,101);
+  for(const bad of ['0','101-102','5-2','1,','a'])assert.throws(()=>selectRows(rows,bad));
+});
+test('restore validates every book and rejects duplicate identities',()=>{
+  const b=blank('Backup');const encode=(books:unknown[])=>JSON.stringify({format:'lingua-library-1',books});
+  assert.deepEqual(restoreBooks(encode([b])),[b]);
+  assert.throws(()=>restoreBooks(encode([b,b])));
+  assert.throws(()=>restoreBooks(encode([b,{}])));
+});
+test('edits survive stale results and intentional retranslation needs a matching version',async()=>{
+  const b=blank('Draft');const first=b.chapters[0];
+  const entry=await store(b);
+  const next=await revise(entry,[{...first,title:'Edited',originalText:'王城',translatedText:'Royal City'}]);
+  assert.equal(next.contents[0].title,'Edited');
+  assert.equal(await applyBatch({...first,replace:true,text:'Late'}),undefined);
+  await assert.rejects(revise(next,[first]),/changed/);
+  const row=(await snapshot(next)).chapters[0];
+  assert.match(stats([row]),/1\/1 translated/);
+  assert.equal((await applyBatch({...row,replace:true,text:'Capital'}))?.translatedText,'Capital');
+  await assert.rejects(revise(next,[],first.id),/at least one/);
+  await remove(entry.id);
+});
+test('translation options and cache keys respect the model and prompt',async()=>{
+  const opts={...defaults,source:'Chinese',instruction:'Keep titles',temperature:'0',effort:'high',order:'a, b'};
+  const p=promptFor('English','Text',undefined,opts);assert.match(p,/from Chinese/);
+  const body=JSON.parse(JSON.stringify(payload('OpenRouter','test',p,opts,true)));
+  assert.deepEqual(body.provider.order,['a','b']);assert.equal(body.temperature,0);assert.equal(body.messages[0].role,'system');assert.equal(body.stream,true);
+  assert.notEqual(await memoryId('b','p','a',p,opts),await memoryId('b','p','b',p,opts));
+});
 
 test('compatible endpoints accept HTTPS bases and full chat URLs', () => {
   for (const path of ['', '/', '/v1/', '/v1/chat/completions/']) {
