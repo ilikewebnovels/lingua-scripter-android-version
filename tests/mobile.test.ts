@@ -5,7 +5,31 @@ import { book, decode, merge } from '../utils/bookSync';
 import { store, openChapter, list, saveTranslation, snapshot, remove } from '../mobile/library';
 import { applyBatch, batchRows, saveNotes } from '../mobile/library';
 import { combine } from '../mobile/sync';
-import { promptFor } from '../mobile/translation';
+import { compatibleEndpoint, promptFor, translate } from '../mobile/translation';
+
+test('compatible endpoints accept HTTPS bases and full chat URLs', () => {
+  for (const path of ['', '/', '/v1/', '/v1/chat/completions/']) {
+    assert.equal(compatibleEndpoint('https://example.org' + path), 'https://example.org/v1/chat/completions');
+  }
+  for (const url of ['http://example.org','https://user:key@example.org','https://example.org?q=x','https://example.org/#x','bad']) {
+    assert.equal(compatibleEndpoint(url), '');
+  }
+});
+
+test('custom translation sends model and bearer key only to the selected endpoint', async t => {
+  const calls: Request[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push(new Request(input, init));
+    return Response.json({choices:[{finish_reason:'stop',message:{content:'Hello'}}]});
+  });
+  for (const provider of ['OpenAI-compatible','OpenAI'] as const) {
+    assert.equal(await translate(provider,'sample','model-id','English','Text',undefined,'https://example.org/api/v2'),'Hello');
+  }
+  assert.equal(calls[0].url,'https://example.org/api/v2/chat/completions');
+  assert.equal(calls[0].headers.get('authorization'),'Bearer sample');
+  assert.equal((await calls[0].json()).model,'model-id');
+  assert.equal(calls[1].url,'https://api.openai.com/v1/chat/completions');
+});
 
 const project = { id: 'novel', name: 'Sample', createdAt: 1, updatedAt: 2, profilePic: 'private' };
 const chapter = { ...project, id: 'first', projectId: project.id, chapterNumber: 1, title: 'First', originalText: 'Text', translatedText: '' };

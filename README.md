@@ -1,5 +1,9 @@
 # Lingua Scripter for Android
 
+[Download signed APKs](https://github.com/ilikewebnovels/lingua-scripter-android-version/releases/latest). Choose release for new installations. For updates, keep the same build type to preserve your library.
+
+Open a chapter, tap **Translate chapter** and choose **OpenAI-compatible**. Enter your provider's HTTPS base URL (for example `https://example.org/v1`) or full `/chat/completions` URL, model ID and API key. A bare host defaults to `/v1`. Check the displayed destination before sending chapters. Single chapters and background batches use the same endpoint. Saved keys are encrypted separately for each endpoint.
+
 Install Node.js 22 and run `npm ci`, then `npm run mobile:test`. Use `npm run mobile:dev` for a preview with an isolated IndexedDB library. Native SQLite, sharing and provider requests require Android. The [Windows app](https://github.com/ilikewebnovels/lingua-scripter-pc-version) is optional.
 
 ## Build an APK

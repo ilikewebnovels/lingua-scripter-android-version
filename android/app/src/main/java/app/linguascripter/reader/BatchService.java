@@ -19,9 +19,18 @@ public class BatchService extends Service {
     private static String message = "";
     private static final String CHANNEL = "translations";
     private static SharedPreferences results(Context c) { return c.getSharedPreferences("completed", 0); }
+    private static String vaultId(JSONObject data) throws Exception {
+        String provider = data.getString("provider");
+        if (!provider.equals("OpenAI-compatible")) return provider;
+        String endpoint = data.getString("endpoint");
+        java.net.URI uri = new java.net.URI(endpoint);
+        if (!"https".equals(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null ||
+            uri.getQuery() != null || uri.getFragment() != null || !uri.getPath().endsWith("/chat/completions")) throw new IOException();
+        return provider + ":" + endpoint;
+    }
     static synchronized void start(Context c, JSONObject data) throws Exception {
         if (running || !results(c).getAll().isEmpty() || data.getJSONArray("rows").length() > 20 ||
-            ReaderPlugin.loadKey(c, data.getString("provider")).isEmpty()) throw new Exception();
+            ReaderPlugin.loadKey(c, vaultId(data)).isEmpty()) throw new Exception();
         running = true; cancelled = false; job = data; message = "Starting batch";
         try { ContextCompat.startForegroundService(c, new Intent(c, BatchService.class)); }
         catch(Exception e) { running = false; job = null; throw e; }
@@ -64,11 +73,11 @@ public class BatchService extends Service {
         String outcome = "Batch complete";
         try {
             JSONArray rows = job.getJSONArray("rows");
-            String provider = job.getString("provider"), key = ReaderPlugin.loadKey(this, provider);
+            String provider = job.getString("provider"), key = ReaderPlugin.loadKey(this, vaultId(job));
             for (; done < rows.length() && !cancelled; done++) {
                 progress("Translating " + (done+1) + " of " + rows.length());
                 JSONObject row = rows.getJSONObject(done);
-                String text = request(provider, key, job.getString("model"), row.getString("prompt"));
+                String text = request(provider, key, job.getString("model"), row.getString("prompt"), job.optString("endpoint"));
                 row.remove("prompt"); row.put("text", text);
                 if (!results(this).edit().putString(row.getString("id"), row.toString()).commit()) throw new IOException();
             }
@@ -80,11 +89,12 @@ public class BatchService extends Service {
             }
         }
     }
-    private static String request(String provider, String key, String model, String prompt) throws Exception {
+    private static String request(String provider, String key, String model, String prompt, String customUrl) throws Exception {
         boolean gemini = provider.equals("Gemini");
         String endpoint = switch(provider) {
             case "Gemini" -> "https://generativelanguage.googleapis.com/v1beta/models/" + android.net.Uri.encode(model) + ":generateContent";
             case "OpenAI" -> "https://api.openai.com/v1/chat/completions";
+            case "OpenAI-compatible" -> customUrl;
             case "DeepSeek" -> "https://api.deepseek.com/chat/completions";
             case "OpenRouter" -> "https://openrouter.ai/api/v1/chat/completions";
             default -> throw new IOException();

@@ -6,7 +6,18 @@ export const providers = {
   DeepSeek: { model: 'deepseek-chat', url: 'https://api.deepseek.com/chat/completions' },
   OpenRouter: { model: 'openai/gpt-4o-mini', url: 'https://openrouter.ai/api/v1/chat/completions' },
   OpenAI: { model: 'gpt-4o-mini', url: 'https://api.openai.com/v1/chat/completions' },
+  'OpenAI-compatible': { model: '', url: '' },
 };
+export function compatibleEndpoint(input: string): string {
+  const value = input.trim();
+  if (!/^https:\/\/[^/]/i.test(value) || /[?#\\\s]/.test(value)) return '';
+  try {
+    const url = new URL(value);
+    if (url.username || url.password) return '';
+    const base = url.pathname.replace(/\/+$/, '') || '/v1';
+    return url.origin + (base.endsWith('/chat/completions') ? base : base + '/chat/completions');
+  } catch { return ''; }
+}
 export type Provider = keyof typeof providers;
 export function promptFor(target: string, text: string, notes?: Notes) {
   const matches = (name: string) => !!name && text.includes(name);
@@ -14,14 +25,16 @@ export function promptFor(target: string, text: string, notes?: Notes) {
   const names = notes?.characters.filter(c => matches(c.name)).map(c => `${c.name}: ${c.translatedName}, ${c.gender}, ${c.pronouns}`) ?? [];
   return `Translate the following novel chapter into ${target}. Retain paragraph breaks. Return only the complete translation.\nTerminology and characters:\n${[...terms, ...names].join('\n')}\n\nChapter:\n${text}`;
 }
-export async function translate(provider: Provider, key: string, model: string, target: string, text: string, notes?: Notes) {
+export async function translate(provider: Provider, key: string, model: string, target: string, text: string, notes?: Notes, base = '') {
+  const url = provider === 'OpenAI-compatible' ? compatibleEndpoint(base) : providers[provider].url;
+  if (!url || !model || !key) throw Error('Check the HTTPS endpoint, model and API key.');
   const gemini = provider === 'Gemini';
   const prompt = promptFor(target, text, notes);
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (gemini) headers['x-goog-api-key'] = key;
   else headers.Authorization = `Bearer ${key}`;
   const result = await CapacitorHttp.post({
-    url: providers[provider].url + (gemini ? `${encodeURIComponent(model)}:generateContent` : ''),
+    url: url + (gemini ? `${encodeURIComponent(model)}:generateContent` : ''),
     headers, readTimeout: 180000, connectTimeout: 15000, disableRedirects: true,
     data: gemini ? { contents: [{ parts: [{ text: prompt }] }] } : { model, messages: [{ role: 'user', content: prompt }] },
   });

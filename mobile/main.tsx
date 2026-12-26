@@ -4,7 +4,7 @@ import { App } from '@capacitor/app';
 import { BookOpen, Plus, ArrowLeft, ChevronRight, ChevronLeft, Moon, Sun, Languages, Share2, Trash2, Library, Search, ArrowUpRight } from 'lucide-react';
 import { list, openChapter, store, remove, snapshot, saveTranslation, type ShelfEntry } from './library';
 import { share, readFile } from './transfer';
-import { providers, translate, promptFor, type Provider } from './translation';
+import { compatibleEndpoint, providers, translate, promptFor, type Provider } from './translation';
 import { native, reader } from './native';
 import { applyBatch, batchRows, saveNotes } from './library';
 import { NotesEditor } from './NotesEditor';
@@ -24,6 +24,16 @@ function Reader() {
   const [editing, edit] = useState(false);
   const [provider, choose] = useState<Provider>('Gemini');
   const [model, setModel] = useState(providers.Gemini.model);
+  const [base, setBase] = useState(localStorage.compatibleBase || '');
+  const custom = provider === 'OpenAI-compatible';
+  const endpoint = custom ? compatibleEndpoint(base) : undefined;
+  const vaultId = custom ? (endpoint ? `${provider}:${endpoint}` : '') : provider;
+  function rememberProvider() {
+    if (custom && endpoint) {
+      localStorage.compatibleBase = base.trim();
+      localStorage.compatibleModel = model.trim();
+    }
+  }
   const [target, language] = useState('English');
   const [key, setKey] = useState('');
   const [count, setCount] = useState(5);
@@ -50,9 +60,9 @@ function Reader() {
   useEffect(() => {
     if (!native) return;
     let active = true;
-    reader.vault({ provider }).then(value => { if (active) setKey(value.key); }).catch(e => report(String(e)));
+    if (vaultId) reader.vault({ provider: vaultId }).then(value => { if (active) setKey(k => k || value.key); }).catch(e => report(String(e)));
     return () => { active = false; };
-  }, [provider]);
+  }, [vaultId]);
   useEffect(() => {
     if (!native) return;
     async function poll() {
@@ -134,29 +144,36 @@ function Reader() {
         e.preventDefault();
         if (chapter.translatedText && !confirm('Replace this chapter’s saved translation?')) return;
         void run('Translating chapter', async () => {
-          const text = await translate(provider, key.trim(), model.trim(), target.trim(), chapter.originalText, current.notes);
+          rememberProvider();
+          const text = await translate(provider, key.trim(), model.trim(), target.trim(), chapter.originalText, current.notes, base);
           show({ ...page, chapter: await saveTranslation(chapter, text) }); source(false); edit(false);
         });
       }}>
         <h2>Translate chapter</h2>
         <select aria-label="Provider" value={provider} onChange={e => {
-          const p = e.target.value as Provider; choose(p); setModel(providers[p].model); setKey('');
+          const p = e.target.value as Provider; choose(p); setModel(p === 'OpenAI-compatible' ? localStorage.compatibleModel || '' : providers[p].model); setKey('');
         }}>{Object.keys(providers).map(p => <option key={p}>{p}</option>)}</select>
+        {custom && <label>HTTPS base URL or Chat Completions URL<input required type="url" placeholder="https://example.com/v1" value={base} onChange={e => {
+          if (compatibleEndpoint(e.target.value) !== endpoint) setKey('');
+          setBase(e.target.value);
+        }}/><small>{endpoint || 'Enter an HTTPS URL without credentials, query or fragment.'}</small></label>}
         <label>Model<input required value={model} onChange={e => setModel(e.target.value)}/></label>
         <label>Translate into<input required value={target} onChange={e => language(e.target.value)}/></label>
         <label>API key<input type="password" autoComplete="off" required value={key} onChange={e => setKey(e.target.value)}/></label>
-        {native && <section>{['Save key','Forget key'].map((label,i) => <button type="button" key={label} disabled={batch.running || (!i && !key.trim())} onClick={() => run('Updating key', async () => {
-          const result = await reader.vault({ provider, key: i ? '' : key.trim() }); setKey(result.key); report(i ? 'Key removed.' : 'Saved with Android Keystore.');
+        {native && <section>{['Save key','Forget key'].map((label,i) => <button type="button" key={label} disabled={!vaultId || batch.running || (!i && !key.trim())} onClick={() => run('Updating key', async () => {
+          if (!i) rememberProvider();
+          await reader.vault({ provider: vaultId, key: i ? '' : key.trim() }); if (i) setKey(''); report(i ? 'Key removed.' : 'Saved with Android Keystore.');
         })}>{label}</button>)}</section>}
         <p>Sends chapter text and matching notes to {provider}. Provider fees may apply.</p>
-        <button disabled={batch.running} className="primary">Translate & save</button>
+        <button disabled={!vaultId || batch.running} className="primary">Translate & save</button>
         {native && <><h2>Background batch</h2><label>Untranslated chapters from here (1–20)<input type="number" min="1" max="20" value={count} onChange={e => setCount(Number(e.target.value))}/></label>
-          <button type="button" disabled={batch.running || !Number.isInteger(count) || count < 1 || count > 20 || !model.trim() || !target.trim() || !key.trim()} onClick={() => run('Preparing batch', async () => {
+          <button type="button" disabled={!vaultId || batch.running || !Number.isInteger(count) || count < 1 || count > 20 || !model.trim() || !target.trim() || !key.trim()} onClick={() => run('Preparing batch', async () => {
             const rows = await batchRows(current, index, count);
             if (!rows.length) throw Error('No untranslated chapters left.');
-            if (!confirm(`Save this key in Android Keystore and send ${rows.length} chapters to ${provider}? Provider charges may apply.`)) return;
-            await reader.vault({ provider, key:key.trim() });
-            await reader.start({ provider, model:model.trim(), rows:rows.map(c => ({ id:c.id, projectId:c.projectId, updatedAt:c.updatedAt, prompt:promptFor(target, c.originalText, current.notes) })) });
+            if (!confirm(`Save this key in Android Keystore and send ${rows.length} chapters to ${endpoint || provider}? Provider charges may apply.`)) return;
+            rememberProvider();
+            await reader.vault({ provider: vaultId, key:key.trim() });
+            await reader.start({ provider, endpoint, model:model.trim(), rows:rows.map(c => ({ id:c.id, projectId:c.projectId, updatedAt:c.updatedAt, prompt:promptFor(target, c.originalText, current.notes) })) });
             setBatch({ running:true, message:'Starting batch' }); edit(false);
           })}>Start background batch</button></>}
       </form>}
