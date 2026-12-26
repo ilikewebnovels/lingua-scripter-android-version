@@ -4,7 +4,8 @@ import { App } from '@capacitor/app';
 import { BookOpen, Plus, ArrowLeft, ChevronRight, ChevronLeft, Moon, Sun, Languages, Share2, Trash2, Library, Search, ArrowUpRight } from 'lucide-react';
 import { list, openChapter, store, remove, snapshot, saveTranslation, type ShelfEntry } from './library';
 import { share, readFile } from './transfer';
-import { compatibleEndpoint, providers, translate, promptFor, type Provider } from './translation';
+import { compatibleEndpoint, providers, translate, complete, promptFor, type Provider } from './translation';
+import { scanGlossary } from '../utils/autoGlossary';
 import { native, reader } from './native';
 import { Updates } from './Updates';
 import { applyBatch, batchRows, saveNotes } from './library';
@@ -37,6 +38,52 @@ function Reader() {
   }
   const [target, language] = useState('English');
   const [key, setKey] = useState('');
+  const [mode, setMode] = useState(localStorage.glossaryMode || 'off');
+  const [gp, setGp] = useState<Provider>(localStorage.glossaryProvider || 'Gemini');
+  const [gm, setGm] = useState(localStorage.glossaryModel ?? providers[gp].model);
+  const [gb, setGb] = useState(localStorage.glossaryBase || '');
+  const [gk, setGk] = useState('');
+  const separate = mode === 'separate';
+  const glossaryUrl = gp === 'OpenAI-compatible' ? compatibleEndpoint(gb) : providers[gp].url;
+  const glossaryVault = glossaryUrl && `glossary:${gp}:${glossaryUrl}`;
+  const [dirty, setDirty] = useState(false);
+  const [revision, refreshNotes] = useState(0);
+  const scanning = useRef<AbortController>();
+  useEffect(() => {
+    localStorage.glossaryMode = mode;
+    localStorage.glossaryProvider = gp;
+    localStorage.glossaryModel = gm;
+    if (compatibleEndpoint(gb)) localStorage.glossaryBase = gb;
+    else localStorage.removeItem('glossaryBase');
+  }, [mode,gp,gm,gb]);
+  useEffect(() => {
+    let active = true;
+    if (native && glossaryVault) reader.vault({provider:glossaryVault}).then(v => {
+      if (active) setGk(k=>k || v.key);
+    }).catch(e=>report(String(e)));
+    return () => { active = false; };
+  },[glossaryVault]);
+  async function prepare(book: ShelfEntry, texts: string[]) {
+    if (mode === 'off') return book;
+    if (dirty) throw Error('Save your glossary and character edits before scanning.');
+    const notes = book.notes ?? {glossary:[],characters:[]};
+    const controller = new AbortController();
+    scanning.current = controller;
+    try {
+      const additions = await scanGlossary(texts,target.trim(),notes.glossary,notes.characters.map(c=>c.name),
+        (prompt,i) => {
+          setBusy(`Auto Glossary · Scanning ${i+1} of ${texts.length}`);
+          return separate ? complete(gp,gk.trim(),gm.trim(),prompt,gb) : complete(provider,key.trim(),model.trim(),prompt,base);
+        },controller.signal);
+      if (!additions.length) return book;
+      const updated = await saveNotes(book,{...notes,glossary:[...notes.glossary,...additions]});
+      show(p=>p && ({...p,current:{...p.current,notes:updated.notes}}));
+      refreshNotes(r=>r+1);
+      setBooks(await list());
+      report(`Auto Glossary saved ${additions.length} new terms.`);
+      return updated;
+    } finally { scanning.current = undefined; }
+  }
   const [count, setCount] = useState(5);
   const [batch, setBatch] = useState({ running: false, message: '' });
   const [code, setCode] = useState('');
@@ -105,7 +152,7 @@ function Reader() {
     if (busy) return;
     report('');
     if (editing) edit(false);
-    else if (page) { show(undefined); window.scrollTo(0, 0); }
+    else if (page) { setDirty(false); show(undefined); window.scrollTo(0, 0); }
     else void App.minimizeApp();
   }
   useEffect(() => {
@@ -138,8 +185,9 @@ function Reader() {
         }}>{n < 0 ? 'A−' : 'A+'}</button>)}
         <button aria-label="Translate chapter" onClick={() => edit(!editing)}><Languages/></button>
       </div>
-      <NotesEditor key={current.id} notes={current.notes} save={notes => run('Saving notes', async () => {
+      <NotesEditor key={`${current.id}:${revision}`} dirty={setDirty} notes={current.notes} save={notes => run('Saving notes', async () => {
         const updated = await saveNotes(current, notes);
+        setDirty(false);
         show(p => p && ({ ...p, current: { ...p.current, notes: updated.notes } })); setBooks(await list()); report('Book notes saved.');
       })}/>
       {editing && <form onSubmit={e => {
@@ -147,8 +195,10 @@ function Reader() {
         if (chapter.translatedText && !confirm('Replace this chapter’s saved translation?')) return;
         void run('Translating chapter', async () => {
           rememberProvider();
-          const text = await translate(provider, key.trim(), model.trim(), target.trim(), chapter.originalText, current.notes, base);
-          show({ ...page, chapter: await saveTranslation(chapter, text) }); source(false); edit(false);
+          const book = await prepare(current,[chapter.originalText]);
+          setBusy('Translating chapter');
+          const text = await translate(provider, key.trim(), model.trim(), target.trim(), chapter.originalText, book.notes, base);
+          show({ ...page, current:{...current,notes:book.notes}, chapter: await saveTranslation(chapter, text) }); source(false); edit(false);
         });
       }}>
         <h2>Translate chapter</h2>
@@ -166,7 +216,24 @@ function Reader() {
           if (!i) rememberProvider();
           await reader.vault({ provider: vaultId, key: i ? '' : key.trim() }); if (i) setKey(''); report(i ? 'Key removed.' : 'Saved with Android Keystore.');
         })}>{label}</button>)}</section>}
-        <p>Sends chapter text and matching notes to {provider}. Provider fees may apply.</p>
+        <label>Auto Glossary<select value={mode} onChange={e=>setMode(e.target.value)}>
+          <option value="off">Off</option><option value="same">Use translation model</option><option value="separate">Separate glossary model</option>
+        </select></label>
+        {mode !== 'off' && <p>Keep the app open while all selected chapters are scanned. One extra request per chapter. Saved terms stay locked. Character names are excluded.</p>}
+        {separate && <>
+          <label>Glossary provider<select value={gp} onChange={e=>{const p=e.target.value as Provider; setGp(p); setGm(providers[p].model); setGk('');}}>
+            {Object.keys(providers).map(p=><option key={p}>{p}</option>)}
+          </select></label>
+          {gp === 'OpenAI-compatible' && <label>Glossary HTTPS endpoint<input required type="url" value={gb} onChange={e=>{
+            if (compatibleEndpoint(e.target.value)!==glossaryUrl) setGk(''); setGb(e.target.value);
+          }}/></label>}
+          <label>Glossary model<input required value={gm} onChange={e=>setGm(e.target.value)}/></label>
+          <label>Glossary API key<input type="password" autoComplete="off" required value={gk} onChange={e=>setGk(e.target.value)}/></label>
+          {native && <section>{['Save glossary key','Forget glossary key'].map((label,i)=><button key={label} type="button" disabled={!glossaryVault || (!i && !gk.trim())} onClick={()=>run('Updating glossary key',async()=>{
+            await reader.vault({provider:glossaryVault,key:i?'':gk.trim()}); if(i) setGk(''); report(i?'Glossary key removed.':'Glossary key saved with Android Keystore.');
+          })}>{label}</button>)}</section>}
+        </>}
+        <p>Sends chapter text and matching notes to {provider}{separate && ` and ${gp === 'OpenAI-compatible' ? glossaryUrl : gp} for glossary scans`}. Provider fees may apply.</p>
         <button disabled={!vaultId || batch.running} className="primary">Translate & save</button>
         {native && <><h2>Background batch</h2><label>Untranslated chapters from here (1–20)<input type="number" min="1" max="20" value={count} onChange={e => setCount(Number(e.target.value))}/></label>
           <button type="button" disabled={!vaultId || batch.running || !Number.isInteger(count) || count < 1 || count > 20 || !model.trim() || !target.trim() || !key.trim()} onClick={() => run('Preparing batch', async () => {
@@ -175,7 +242,9 @@ function Reader() {
             if (!confirm(`Save this key in Android Keystore and send ${rows.length} chapters to ${endpoint || provider}? Provider charges may apply.`)) return;
             rememberProvider();
             await reader.vault({ provider: vaultId, key:key.trim() });
-            await reader.start({ provider, endpoint, model:model.trim(), rows:rows.map(c => ({ id:c.id, projectId:c.projectId, updatedAt:c.updatedAt, prompt:promptFor(target, c.originalText, current.notes) })) });
+            const book = await prepare(current,rows.map(c=>c.originalText));
+            setBusy('Starting batch');
+            await reader.start({ provider, endpoint, model:model.trim(), rows:rows.map(c => ({ id:c.id, projectId:c.projectId, updatedAt:c.updatedAt, prompt:promptFor(target, c.originalText, book.notes) })) });
             setBatch({ running:true, message:'Starting batch' }); edit(false);
           })}>Start background batch</button></>}
       </form>}
@@ -224,7 +293,7 @@ function Reader() {
         <button className="primary" onClick={add}><Plus size={18}/>Import file</button></aside>
     </>}
     </fieldset>
-    {(message || busy) && <div role="status">{busy ? `${busy}…` : message}{message && <button onClick={() => report('')}>Dismiss</button>}</div>}
+    {(message || busy) && <div role="status">{busy ? `${busy}…` : message}{scanning.current && <button onClick={()=>scanning.current?.abort()}>Stop scan</button>}{message && <button onClick={() => report('')}>Dismiss</button>}</div>}
   </main>;
 }
 createRoot(document.getElementById('root')!).render(<Reader/>);

@@ -8,6 +8,8 @@ Install Node.js 22 and run `npm ci`, then `npm run mobile:test`. Use `npm run mo
 
 ## Build an APK
 
+**Auto Glossary** (1.5): Open Translate chapter and choose the translation model or a separate glossary model and key. The default is Off. Keep the app open for preparation: each selected chapter and matching terms go to the scan provider in one extra request before translation starts. Provider fees may apply. The scanner extracts places, organizations, abilities, techniques, items, artifacts, ranks, titles and other special terms, excluding character names. Saved translations stay locked. Choose or skip conflicting new terms. Accepted terms are saved with the book and included in sync. Background translation starts after review.
+
 Starting with 1.4, the library checks the latest stable GitHub release at launch and every six hours while active. Matching APKs download automatically on unmetered networks. Tap Download to use mobile data, or Install to review the Android prompt. If asked, allow this app to install updates and tap Install again. The app verifies the GitHub digest, package, higher version code and matching signing certificate. Keep publishing `vX.Y` or `vX.Y.Z` releases with both `Lingua-Scripter-X.Y-release.apk` and `Lingua-Scripter-X.Y-debug.apk` using the original keys.
 
 On Windows use JDK 21, Android SDK platform 35 and Build Tools 35.0.0, with JAVA_HOME and ANDROID_HOME set. Run `npm run android:build`. The debug APK is `android/app/build/outputs/apk/debug/app-debug.apk`. Alternatively use `npm run android:sync` then `npx cap open android` to run on a device through Android Studio.

@@ -1,12 +1,12 @@
 {
   "name": "lingua-scripter-android",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Offline Android reader and translator with SQLite storage and desktop sync",
   "type": "module",
   "scripts": {
     "mobile:dev": "vite mobile --host localhost",
     "mobile:build": "vite build mobile",
-    "mobile:test": "tsx --test tests/mobile.test.ts",
+    "mobile:test": "tsx --test tests/mobile.test.ts tests/autoGlossary.test.js",
     "android:sync": "npm run mobile:build && cap sync android",
     "android:build": "npm run android:sync && cd android && gradlew.bat assembleDebug"
   },
