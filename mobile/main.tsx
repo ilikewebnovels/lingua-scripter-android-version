@@ -38,24 +38,26 @@ function Reader() {
   }
   const [target, language] = useState('English');
   const [key, setKey] = useState('');
-  const [mode, setMode] = useState(localStorage.glossaryMode || 'off');
+  const [autoGlossary, setAutoGlossary] = useState(localStorage.autoGlossary === 'true');
+  const [mode, setMode] = useState(localStorage.glossaryMode === 'separate' ? 'separate' : 'same');
   const [gp, setGp] = useState<Provider>(localStorage.glossaryProvider || 'Gemini');
   const [gm, setGm] = useState(localStorage.glossaryModel ?? providers[gp].model);
   const [gb, setGb] = useState(localStorage.glossaryBase || '');
   const [gk, setGk] = useState('');
-  const separate = mode === 'separate';
+  const separate = autoGlossary && mode === 'separate';
   const glossaryUrl = gp === 'OpenAI-compatible' ? compatibleEndpoint(gb) : providers[gp].url;
   const glossaryVault = glossaryUrl && `glossary:${gp}:${glossaryUrl}`;
   const [dirty, setDirty] = useState(false);
   const [revision, refreshNotes] = useState(0);
   const scanning = useRef<AbortController>();
   useEffect(() => {
+    localStorage.autoGlossary = String(autoGlossary);
     localStorage.glossaryMode = mode;
     localStorage.glossaryProvider = gp;
     localStorage.glossaryModel = gm;
     if (compatibleEndpoint(gb)) localStorage.glossaryBase = gb;
     else localStorage.removeItem('glossaryBase');
-  }, [mode,gp,gm,gb]);
+  }, [autoGlossary,mode,gp,gm,gb]);
   useEffect(() => {
     let active = true;
     if (native && glossaryVault) reader.vault({provider:glossaryVault}).then(v => {
@@ -64,7 +66,7 @@ function Reader() {
     return () => { active = false; };
   },[glossaryVault]);
   async function prepare(book: ShelfEntry, texts: string[]) {
-    if (mode === 'off') return book;
+    if (!autoGlossary) return book;
     if (dirty) throw Error('Save your glossary and character edits before scanning.');
     const notes = book.notes ?? {glossary:[],characters:[]};
     const controller = new AbortController();
@@ -216,10 +218,13 @@ function Reader() {
           if (!i) rememberProvider();
           await reader.vault({ provider: vaultId, key: i ? '' : key.trim() }); if (i) setKey(''); report(i ? 'Key removed.' : 'Saved with Android Keystore.');
         })}>{label}</button>)}</section>}
-        <label>Auto Glossary<select value={mode} onChange={e=>setMode(e.target.value)}>
-          <option value="off">Off</option><option value="same">Use translation model</option><option value="separate">Separate glossary model</option>
-        </select></label>
-        {mode !== 'off' && <p>Keep the app open while all selected chapters are scanned. One extra request per chapter. Saved terms stay locked. Character names are excluded.</p>}
+        <label className="auto-glossary">Auto Glossary<input type="checkbox" role="switch" checked={autoGlossary} onChange={e=>setAutoGlossary(e.target.checked)}/></label>
+        {autoGlossary && <>
+          <p>Add new special terms appearing at least 3 times in this chapter or batch. Saved terms and character names are skipped. Keep the app open for the scan (one extra request per chapter).</p>
+          <label>Scan with<select value={mode} onChange={e=>setMode(e.target.value)}>
+            <option value="same">Translation model</option><option value="separate">Separate glossary model</option>
+          </select></label>
+        </>}
         {separate && <>
           <label>Glossary provider<select value={gp} onChange={e=>{const p=e.target.value as Provider; setGp(p); setGm(providers[p].model); setGk('');}}>
             {Object.keys(providers).map(p=><option key={p}>{p}</option>)}
