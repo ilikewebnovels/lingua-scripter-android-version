@@ -6,6 +6,7 @@ import { list, openChapter, store, remove, snapshot, saveTranslation, type Shelf
 import { share, readFile } from './transfer';
 import { compatibleEndpoint, providers, translate, promptFor, type Provider } from './translation';
 import { native, reader } from './native';
+import { Updates } from './Updates';
 import { applyBatch, batchRows, saveNotes } from './library';
 import { NotesEditor } from './NotesEditor';
 import { synchronize } from './sync';
@@ -123,6 +124,7 @@ function Reader() {
   const theme = <button aria-label="Toggle night mode" onClick={() => { localStorage.night = String(!night); dark(!night); }}>{night ? <Sun/> : <Moon/>}</button>;
   return <main className={night ? 'night' : ''}>
     <fieldset disabled={!!busy}>
+    {native && <div hidden={!!page}><Updates batch={batch.running}/></div>}
     {batch.message && <section>{batch.message}{batch.running && <button onClick={() => reader.status({ stop:true })}>Stop batch</button>}</section>}
     {page && current && chapter ? <>
       <header><button aria-label="Library" onClick={back}><ArrowLeft/></button><strong>{current.name}</strong>{theme}</header>

@@ -5,6 +5,7 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     @Override public void onCreate(android.os.Bundle state) {
         registerPlugin(ReaderPlugin.class);
+        registerPlugin(UpdatePlugin.class);
         registerPlugin(LibraryPlugin.class);
         super.onCreate(state);
     }

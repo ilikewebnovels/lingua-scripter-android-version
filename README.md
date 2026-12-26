@@ -8,6 +8,8 @@ Install Node.js 22 and run `npm ci`, then `npm run mobile:test`. Use `npm run mo
 
 ## Build an APK
 
+Starting with 1.4, the library checks the latest stable GitHub release at launch and every six hours while active. Matching APKs download automatically on unmetered networks. Tap Download to use mobile data, or Install to review the Android prompt. If asked, allow this app to install updates and tap Install again. The app verifies the GitHub digest, package, higher version code and matching signing certificate. Keep publishing `vX.Y` or `vX.Y.Z` releases with both `Lingua-Scripter-X.Y-release.apk` and `Lingua-Scripter-X.Y-debug.apk` using the original keys.
+
 On Windows use JDK 21, Android SDK platform 35 and Build Tools 35.0.0, with JAVA_HOME and ANDROID_HOME set. Run `npm run android:build`. The debug APK is `android/app/build/outputs/apk/debug/app-debug.apk`. Alternatively use `npm run android:sync` then `npx cap open android` to run on a device through Android Studio.
 
 Once this code is on the default GitHub branch, run **Actions → Android debug APK → Run workflow**. Download and unzip **Lingua-Scripter-Android** from that run. Debug builds are for testing; separate runners can generate different signing keys. Export books before uninstalling or replacing a build. Use a stable private signing key for distributed updates.

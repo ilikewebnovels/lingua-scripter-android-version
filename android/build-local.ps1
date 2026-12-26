@@ -27,6 +27,6 @@ try {
         $apk = "app/build/outputs/apk/$kind/app-$kind.apk"
         & "$env:JAVA_HOME\bin\java.exe" -jar "$env:ANDROID_HOME/build-tools/34.0.0/lib/apksigner.jar" verify $apk
         if ($LASTEXITCODE) { throw 'Signature verification failed' }
-        Copy-Item $apk "../Lingua-Scripter-1.3-$kind.apk" -Force
+        Copy-Item $apk "../Lingua-Scripter-1.4-$kind.apk" -Force
     }
 } finally { Remove-Item Env:LINGUA_PASSWORD -ErrorAction SilentlyContinue }
