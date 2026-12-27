@@ -14,6 +14,7 @@ import { Updates } from './Updates';
 import { applyBatch, batchRows, saveNotes, revise } from './library';
 import { NotesEditor } from './NotesEditor';
 import { synchronize } from './sync';
+import {scanPair,syncLibrary,rememberSettings,driveSync} from './librarySync';
 import './reader.css';
 
 type Page = Awaited<ReturnType<typeof openChapter>>;
@@ -54,8 +55,8 @@ function Reader() {
   const [size, resize] = useState(Number(localStorage.readerSize) || 21);
   const [original, source] = useState(false);
   const [editing, edit] = useState(false);
-  const [provider, choose] = useState<Provider>('Gemini');
-  const [model, setModel] = useState(providers.Gemini.model);
+  const [provider, choose] = useState<Provider>(localStorage.syncProvider||'Gemini');
+  const [model, setModel] = useState(localStorage.syncModel||providers[provider].model);
   const [base, setBase] = useState(localStorage.compatibleBase || '');
   const custom = provider === 'OpenAI-compatible';
   const endpoint = custom ? compatibleEndpoint(base) : undefined;
@@ -66,7 +67,7 @@ function Reader() {
       localStorage.compatibleModel = model.trim();
     }
   }
-  const [target, language] = useState('English');
+  const [target, language] = useState(localStorage.syncTarget||'English');
   const [key, setKey] = useState('');
   useEffect(()=>{test(false);},[key,model,vaultId]);
   useEffect(()=>{setAvailable([]);},[vaultId]);
@@ -146,7 +147,7 @@ function Reader() {
   const [code, setCode] = useState('');
   const [pair, connect] = useState('');
   const [checked, setChecked] = useState('');
-  const syncing = useRef(false);
+  useEffect(()=>{rememberSettings(provider,model,target,options,autoGlossary,mode,gp,gm);},[provider,model,target,options,autoGlossary,mode,gp,gm]);
   const working = useRef(false);
   const polling = useRef(false);
   const picker = useRef<HTMLInputElement>(null);
@@ -193,21 +194,27 @@ function Reader() {
     return () => { clearInterval(timer); document.removeEventListener('visibilitychange', poll); };
   }, [batch.running,draft,!!busy]);
   useEffect(() => {
-    if (!pair || page || batch.running || preview) return;
-    async function sync() {
-      if (syncing.current || document.hidden || working.current) return;
-      syncing.current = true;
-      try {
-        await run('Checking PC', async () => {
-          try { await synchronize(pair); setBooks(await list()); setChecked(new Date().toLocaleTimeString()); }
-          catch (e) { connect(''); throw e; }
-        });
-      } finally { syncing.current = false; }
-    }
-    void sync();
-    const timer = window.setInterval(sync, 60000);
-    return () => clearInterval(timer);
-  }, [pair, !!page, batch.running,preview]);
+    if(native)void reader.vault({provider:'wifi-library'}).then(({key})=>connect(key||'')).catch(()=>report('Saved pairing unavailable. Scan again.'));
+  }, []);
+  async function rememberPair(value:string){
+    const next=value.trim();
+    if(next&&!/^(?:library:)?[0-9.]{7,15}\/[A-Za-z0-9_-]{43}\/[A-Za-z0-9_-]{32}$/.test(next))throw Error('Invalid pairing code.');
+    await reader.vault({provider:'wifi-library',key:next.startsWith('library:')?next:''});
+    connect(next);setCode('');setChecked('');
+  }
+  async function syncNow(){
+    if(batch.running||preview||!pair)return;
+    await run('Synchronizing library',async()=>{
+      if(pair.startsWith('library:')){
+        const count=await syncLibrary(pair.slice(8));
+        localStorage.lastLibrarySync=String(Date.now());
+        alert(`Synchronized ${count} books. The library will refresh.`);
+        location.reload();
+      }else{
+        await synchronize(pair);await reload();setChecked(new Date().toLocaleTimeString());
+      }
+    });
+  }
   function back() {
     if (busy) return;
     report('');
@@ -425,14 +432,27 @@ function Reader() {
         </button>
         <button aria-label={`Sync ${b.name}`} onClick={() => void run('Preparing file', async () => share(await snapshot(b)))}><Share2/></button>
         <button aria-label={`Delete ${b.name}`} onClick={() => {
-          if (confirm(`Delete ${b.name} and its translations from this device?`)) void run('Deleting', async () => { await remove(b.id); setBooks(await list()); });
+          if (confirm(`Move ${b.name} to the 30-day recycle bin? This deletion will synchronize.`)) void run('Deleting', async () => { await remove(b.id); setBooks(await list()); });
         }}><Trash2 size={18}/></button>
       </section>)}</div>
       <aside><h2>Book sync</h2>
-        {native && <><p>Enable Wi-Fi sync for one book on your PC. While this library is open, newer chapters merge every minute. Keep both clocks accurate.</p>
-          {!pair && <input type="password" autoComplete="off" value={code} onChange={e => setCode(e.target.value)} placeholder="Paste private pairing code"/>}
-          <button disabled={!pair && !code.trim()} onClick={() => { connect(pair ? '' : code.trim()); setCode(''); setChecked(''); }}>{pair ? 'Disconnect' : 'Pair & sync'}</button>
-          {pair && checked && <p>Last checked {checked}</p>}</>}
+        {native&&<details><summary>Google Drive · manual file sync</summary><fieldset disabled={batch.running||!!preview}>
+          <p>Choose the latest private sync file, then share the merged copy to Drive. Wait for upload before switching devices. Files contain plain text.</p>
+          <button onClick={()=>void run('Preparing file',()=>driveSync())}>Create first sync file</button>
+          <label>Merge latest file<input type="file" accept=".json,application/json" onChange={e=>{
+            const file=e.target.files?.[0];e.target.value='';
+            if(file&&confirm('Merge this trusted file, including settings and deletions?'))void run('Merging',async()=>{try{await driveSync(file);location.reload();}finally{await reload();}});
+          }}/></label></fieldset></details>}
+        {native && <><p>Enable library sharing on Windows. Scan once, then press Sync Now to transfer changes. Keep both clocks accurate.</p>
+          {!pair&&<><label>Scan PC QR code<input type="file" accept="image/*" capture="environment" onChange={e=>{
+            const file=e.target.files?.[0];e.target.value='';if(file)void run('Reading QR code',async()=>rememberPair(await scanPair(file)));
+          }}/></label><input type="password" autoComplete="off" value={code} onChange={e=>setCode(e.target.value)} placeholder="Or paste private pairing code"/>
+          <button disabled={!code.trim()} onClick={()=>void run('Pairing',()=>rememberPair(code))}>Pair device</button></>}
+          {pair&&<><p>{pair.startsWith('library:')?'Trusted PC · Entire library':'Temporary connection · One book'}</p>
+          <button className="primary" disabled={batch.running||!!preview} onClick={()=>void syncNow()}>Sync Now</button>
+          <button onClick={()=>void run('Disconnecting',()=>rememberPair(''))}>Forget PC</button>
+          {checked&&<p>Last checked {checked}</p>}
+          {pair.startsWith('library:')&&localStorage.lastLibrarySync&&<p>Last synchronized {new Date(Number(localStorage.lastLibrarySync)).toLocaleString()}</p>}</>}</>}
         <p>For manual transfer, export a PC book and tap + to import. Use the share icon to send changes back. Files contain plain text.</p>
         <button className="primary" onClick={add}><Plus size={18}/>Import file</button></aside>
     </>}

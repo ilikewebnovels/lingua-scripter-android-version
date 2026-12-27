@@ -9,6 +9,23 @@ import { compatibleEndpoint, promptFor, translate } from '../mobile/translation'
 import { defaults, payload, memoryId } from '../mobile/translation';
 import { blank, selectRows, restoreBooks, stats } from '../mobile/tools';
 import { revise } from '../mobile/library';
+import {exchangeBooks} from '../mobile/librarySync';
+
+test('incomplete transfer never returns a partial library for import',async()=>{
+  const b=blank('Missing chapter'),row=b.chapters[0];
+  const meta={format:'lingua-sync-1',id:'session',versions:{[row.projectId+'/'+row.id]:row.updatedAt},projects:[b.project],glossaries:{},characterDBs:{},trash:[],settings:{},presets:[]};
+  await assert.rejects(exchangeBooks([],{},async()=>({...meta,rows:[]})),/Incomplete chapter/);
+  await assert.rejects(exchangeBooks([],{},async()=>({...meta,rows:[{...row,id:'wrong'}]})),/Chapter changed/);
+});
+test('Windows project and full library JSON preserve translations and notes',()=>{
+  const b=blank('Windows');b.chapters[0].translatedText='Translated';
+  const glossary=[{original:'原',translation:'Origin'}];
+  const base={version:'1.0',chapters:b.chapters};
+  for(const data of [{...base,project:b.project,glossary,characters:[]},{...base,projects:[b.project],glossaries:{[b.project.id]:glossary},characterDBs:{}}]){
+    const [copy]=restoreBooks(JSON.stringify(data));
+    assert.deepEqual(copy.chapters,b.chapters);assert.deepEqual(copy.notes?.glossary,glossary);
+  }
+});
 
 test('local cover survives PC transfer and remains private',async()=>{
   const b=blank('Cover');const entry=await store(b);

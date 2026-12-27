@@ -21,7 +21,16 @@ export function blank(name:string){
   return book({id,name:name.trim(),...dates},[{id:crypto.randomUUID(),projectId:id,title:'Chapter 1',chapterNumber:1,originalText:'',translatedText:'',...dates}]);
 }
 export function restoreBooks(raw:string){
-  const data=JSON.parse(raw);
+  let data=JSON.parse(raw);
+  if(data.version==='1.0' && Array.isArray(data.chapters)){
+    const projects=data.project?[data.project]:data.projects;
+    if(!Array.isArray(projects)||data.chapters.some((c:Chapter)=>!projects.some((p:{id:string})=>p.id===c.projectId)))throw Error('Invalid backup.');
+    data={format:'lingua-library-1',books:projects.map((project:Book['project'])=>{
+      const chapters=data.chapters.filter((c:Chapter)=>c.projectId===project.id);
+      if(!chapters.length)chapters.push({...blank(project.name).chapters[0],projectId:project.id});
+      return {format:'lingua-1',project,chapters,notes:{glossary:data.project?data.glossary:data.glossaries[project.id]||[],characters:data.project?data.characters:data.characterDBs[project.id]||[]}};
+    })};
+  }
   if(data.format!=='lingua-library-1'||!Array.isArray(data.books)||!data.books.length)throw Error('Invalid library backup.');
   const books:Book[]=data.books.map((b:unknown)=>decode(JSON.stringify(b)));
   if(new Set(books.map(b=>b.project.id)).size!==books.length)throw Error('Duplicate book in backup.');

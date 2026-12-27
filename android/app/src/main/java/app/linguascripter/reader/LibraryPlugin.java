@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteOpenHelper;
 import com.getcapacitor.*;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import org.json.*;
+import java.io.File;
 
 @CapacitorPlugin(name="Library")
 public class LibraryPlugin extends Plugin {
@@ -19,6 +20,10 @@ public class LibraryPlugin extends Plugin {
             }
             public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
                 throw new IllegalStateException("Unknown schema");
+            }
+            public void onOpen(SQLiteDatabase db){
+                db.execSQL("CREATE TABLE IF NOT EXISTS trash(project TEXT,id TEXT,deleted INTEGER,payload TEXT,PRIMARY KEY(project,id))");
+                db.execSQL("CREATE TABLE IF NOT EXISTS removed_rows(project TEXT,id TEXT,payload TEXT,PRIMARY KEY(project,id))");
             }
         };
     }
@@ -36,10 +41,53 @@ public class LibraryPlugin extends Plugin {
             }
         }
     }
+    private void discard(SQLiteDatabase db,String project,String id,long time){
+        String[] args={project,id};
+        try(Cursor c=db.rawQuery("SELECT deleted FROM trash WHERE project=? AND id=?",args)){if(c.moveToFirst()&&c.getLong(0)>=time)return;}
+        if(id.isEmpty()){
+            db.execSQL("INSERT OR REPLACE INTO removed_rows SELECT * FROM chapters WHERE project=?",new Object[]{project});
+            db.execSQL("INSERT OR REPLACE INTO trash VALUES(?,'',?,(SELECT payload FROM projects WHERE id=?))",new Object[]{project,time,project});
+            db.delete("chapters","project=?",new String[]{project});db.delete("projects","id=?",new String[]{project});
+        }else{
+            db.execSQL("INSERT OR REPLACE INTO trash VALUES(?,?,?,(SELECT payload FROM chapters WHERE project=? AND id=?))",new Object[]{project,id,time,project,id});
+            db.delete("chapters","project=? AND id=?",args);
+        }
+    }
     private JSObject execute(SQLiteDatabase db, JSObject args) throws Exception {
         JSObject out = new JSObject();
         String project=args.optString("project"), id=args.optString("id");
         switch (args.getString("action")) {
+            case "trash":
+                long cutoff=System.currentTimeMillis()-2592000000L;
+                db.execSQL("DELETE FROM removed_rows WHERE project IN (SELECT project FROM trash WHERE id='' AND deleted<?)",new Object[]{cutoff});
+                db.execSQL("UPDATE trash SET payload=NULL WHERE deleted<? AND payload IS NOT NULL",new Object[]{cutoff});
+                JSONArray deleted=new JSONArray();
+                try(Cursor c=db.rawQuery("SELECT project,id,deleted FROM trash",null)){
+                    while(c.moveToNext()){
+                        String p=c.getString(0),k=c.getString(1);
+                        JSONObject item=new JSONObject().put("project",p).put("id",k).put("time",c.getLong(2));
+                        String text=payload(db,"trash","project=? AND id=? AND payload IS NOT NULL",new String[]{p,k});
+                        if(text!=null)item.put("title",new JSONObject(text).getString(k.isEmpty()?"name":"title"));
+                        deleted.put(item);
+                    }
+                }
+                out.put("trash",deleted);break;
+            case "undelete": {
+                String[] key={project,id};
+                String text=payload(db,"trash","project=? AND id=? AND payload IS NOT NULL AND deleted>="+(System.currentTimeMillis()-2592000000L),key);
+                JSONObject restored=new JSONObject(text).put("updatedAt",System.currentTimeMillis());
+                if(id.isEmpty()){
+                    db.execSQL("INSERT INTO projects VALUES(?,?)",new Object[]{project,restored.toString()});
+                    db.execSQL("INSERT INTO chapters SELECT * FROM removed_rows WHERE project=?",new Object[]{project});
+                    db.delete("removed_rows","project=?",new String[]{project});
+                }else{
+                    JSONObject parent=new JSONObject(payload(db,"projects","id=?",new String[]{project}));
+                    parent.getJSONArray("contents").put(new JSONObject().put("id",id).put("title",restored.getString("title")));
+                    db.execSQL("UPDATE projects SET payload=? WHERE id=?",new Object[]{parent.toString(),project});
+                    db.execSQL("INSERT INTO chapters VALUES(?,?,?)",new Object[]{project,id,restored.toString()});
+                }
+                db.delete("trash","project=? AND id=?",key);break;
+            }
             case "ready":
                 try (Cursor c=db.rawQuery("SELECT version FROM migration WHERE version=1",null)) { out.put("ready",c.moveToFirst()); }
                 break;
@@ -64,30 +112,83 @@ public class LibraryPlugin extends Plugin {
                     }
                 }
                 out.put("rows",page); break;
+            case "stageStart":
+                db.execSQL("DROP TABLE IF EXISTS staged_books");
+                db.execSQL("DROP TABLE IF EXISTS staged_rows");
+                db.execSQL("CREATE TABLE staged_books(id TEXT PRIMARY KEY,payload TEXT NOT NULL)");
+                db.execSQL("CREATE TABLE staged_rows(project TEXT,id TEXT,payload TEXT NOT NULL,PRIMARY KEY(project,id))");
+                break;
+            case "commit":
+                JSONArray removals=args.optJSONArray("trash");
+                if(removals!=null)for(int i=0;i<removals.length();i++){
+                    JSONObject t=removals.getJSONObject(i);discard(db,t.getString("project"),t.getString("id"),t.getLong("time"));
+                }
+                if(args.optBoolean("replace")) {
+                    db.execSQL("DELETE FROM chapters WHERE project IN (SELECT id FROM staged_books)");
+                    db.execSQL("DELETE FROM projects WHERE id IN (SELECT id FROM staged_books)");
+                }
+                db.execSQL("INSERT INTO projects SELECT * FROM staged_books");
+                db.execSQL("INSERT INTO chapters SELECT * FROM staged_rows");
+                db.execSQL("DROP TABLE staged_rows");db.execSQL("DROP TABLE staged_books");break;
+            case "stage":
             case "save":
-                if(args.has("id") && !args.isNull("id")) db.delete("chapters","project=? AND id=?",new String[]{project,args.getString("id")});
+                boolean stage=args.getString("action").equals("stage");
+                if(args.has("id") && !args.isNull("id")) discard(db,project,id,System.currentTimeMillis());
                 JSONObject entry=args.optJSONObject("entry");
                 if(entry!=null) {
                     if(!project.equals(entry.getString("id"))) throw new JSONException("Wrong book");
-                    db.execSQL("INSERT OR REPLACE INTO projects VALUES(?,?)",new Object[]{project,entry.toString()});
+                    db.execSQL(stage?"INSERT INTO staged_books VALUES(?,?)":"INSERT OR REPLACE INTO projects VALUES(?,?)",new Object[]{project,entry.toString()});
                 }
                 JSONArray chapters=args.optJSONArray("rows");
                 if(chapters!=null) for(int i=0;i<chapters.length();i++) {
                     JSONObject ch=chapters.getJSONObject(i);
                     if(!project.equals(ch.getString("projectId"))) throw new JSONException("Wrong chapter");
-                    db.execSQL("INSERT OR REPLACE INTO chapters VALUES(?,?,?)",new Object[]{project,ch.getString("id"),ch.toString()});
+                    db.execSQL(stage?"INSERT INTO staged_rows VALUES(?,?,?)":"INSERT OR REPLACE INTO chapters VALUES(?,?,?)",new Object[]{project,ch.getString("id"),ch.toString()});
                 }
                 break;
             case "remove":
-                db.delete("chapters","project=?",new String[]{project});
-                db.delete("projects","id=?",new String[]{project}); break;
+                discard(db,project,"",System.currentTimeMillis());break;
             default: throw new JSONException("Unknown action");
         }
         return out;
     }
-    @PluginMethod public void access(PluginCall call) {
+    private File directory(){File dir=new File(getContext().getNoBackupFilesDir(),"recovery");dir.mkdirs();return dir;}
+    private void copy(SQLiteDatabase db,String source) throws Exception {
+        boolean restore=source!=null;
+        String name=restore?source:System.currentTimeMillis()+".sqlite3";
+        File file=new File(directory(),name);
+        if(!name.matches("[0-9]+\\.sqlite3")||restore!=file.isFile())throw new IllegalArgumentException();
+        db.execSQL("ATTACH DATABASE ? AS recovery",new Object[]{file.getPath()});
+        boolean ok=false;
+        try {
+            db.beginTransaction();
+            try {
+                for(String table:new String[]{"projects","chapters","trash","removed_rows"}){
+                    if(restore){
+                        db.execSQL("DELETE FROM main."+table);
+                        db.execSQL("INSERT INTO main."+table+" SELECT * FROM recovery."+table);
+                    }else db.execSQL("CREATE TABLE recovery."+table+" AS SELECT * FROM main."+table);
+                }
+                try(Cursor c=db.rawQuery("PRAGMA recovery.integrity_check",null)){
+                    if(!c.moveToFirst()||!"ok".equals(c.getString(0)))throw new IllegalStateException();
+                }
+                db.setTransactionSuccessful();
+            } finally {db.endTransaction();}
+            ok=true;
+        } finally {db.execSQL("DETACH DATABASE recovery");if(!ok&&!restore)file.delete();}
+    }
+    @PluginMethod public synchronized void access(PluginCall call) {
         try {
             SQLiteDatabase db=helper.getWritableDatabase();
+            String action=call.getString("action");
+            if("snapshots".equals(action)){
+                JSObject files=new JSObject();files.put("files",new JSONArray(directory().list((d,n)->n.matches("[0-9]+\\.sqlite3"))));call.resolve(files);return;
+            }
+            if("backup".equals(action)||"recover".equals(action)||"commit".equals(action)){
+                copy(db,null);
+                if("recover".equals(action))copy(db,call.getString("id"));
+                if(!"commit".equals(action)){call.resolve(new JSObject());return;}
+            }
             JSObject result;
             db.beginTransaction();
             try { result=execute(db,call.getData()); db.setTransactionSuccessful(); }

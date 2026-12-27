@@ -1,5 +1,7 @@
 import {useState} from 'react';
-import {list,store,snapshot,revise,type ShelfEntry} from './library';
+import {list,store,snapshot,revise,type ShelfEntry,recovery,importLibrary} from './library';
+import {native} from './native';
+import {trash,undelete,type Deletion} from './library';
 import {blank,restoreBooks,send,stats,selectRows,exportBook} from './tools';
 import type {Chapter} from '../types';
 import type {Book} from '../utils/bookSync';
@@ -7,6 +9,8 @@ import type {Book} from '../utils/bookSync';
 type Run=(label:string,work:()=>Promise<void>)=>Promise<void>;
 export function LibraryTools({books,run,reload}:{books:ShelfEntry[];run:Run;reload:()=>Promise<void>}){
   const [summary,set]=useState('');
+  const [files,show]=useState<string[]>([]);
+  const [deleted,bin]=useState<Deletion[]>([]);
   const [ratio,change]=useState(4);
   return <details><summary>Library tools</summary><aside>
     <button onClick={()=>run('Creating book',async()=>{const name=prompt('New novel name');if(name?.trim()){await store(blank(name));await reload();}})}>Create book</button>
@@ -15,6 +19,11 @@ export function LibraryTools({books,run,reload}:{books:ShelfEntry[];run:Run;relo
       const lines=[];for(const b of books)lines.push(b.name+'\n'+stats((await snapshot(b)).chapters,ratio));set(lines.join('\n\n'));
     })}>Statistics · {books.length} books · {books.reduce((n,b)=>n+b.contents.length,0)} chapters</button>
     {summary&&<pre>{summary}</pre>}
+    {native&&<><button onClick={()=>run('Loading',async()=>{const items=(await trash()).filter(t=>t.title);bin(items);set(items.length?'Choose an item to restore':'Recycle bin empty');})}>Recycle bin · 30 days</button>
+    {deleted.map(t=><button key={t.project+'/'+t.id} onClick={()=>run('Restoring',async()=>{await undelete(t);bin([]);await reload();})}>Restore {t.title}</button>)}</>}
+    {native&&<><button onClick={()=>run('Saving',async()=>{await recovery('backup');set('SQLite snapshot saved on this phone.');})}>Save local SQLite snapshot</button>
+    <button onClick={()=>run('Listing',async()=>{const f=(await recovery('snapshots')).files;show(f.sort().reverse());set(f.length?'Select a snapshot':'No snapshots yet.');})}>Recovery snapshots</button>
+    {files.map(id=><button key={id} onClick={()=>run('Restoring',async()=>{if(confirm('Replace the library? A safety snapshot will be saved first.')){await recovery('recover',id);await reload();}})}>Restore {new Date(parseInt(id)).toLocaleString()}</button>)}</>}
     <button disabled={!books.length} onClick={()=>run('Backing up',async()=>{
       if(!confirm('Share all books, notes and translations as plain text? Keep the file private.'))return;
       const data=[];for(const b of books)data.push(await snapshot(b));
@@ -30,8 +39,7 @@ export function LibraryTools({books,run,reload}:{books:ShelfEntry[];run:Run;relo
             b.project.id=crypto.randomUUID();b.project.name+=' (restored)';
             for(const c of b.chapters)c.projectId=b.project.id;
           }
-          await store(b);
-        }}finally{await reload();}
+        }await importLibrary(incoming);}finally{await reload();}
       });
     }}/></label>
   </aside></details>;
@@ -59,7 +67,7 @@ export function ChapterTools({entry,row,run,open,target,dirty,draft,changed}:{en
       const c={...blank('New').chapters[0],title:title.trim(),projectId:entry.id,chapterNumber:data.chapters[data.chapters.length-1].chapterNumber+1};
       return open(await revise(entry,[c]),c.id);
     }
-    if(action==='Delete chapter'&&confirm('Delete this chapter locally? Sync can bring it back from PC.')){
+    if(action==='Delete chapter'&&confirm('Move chapter to the recycle bin? This deletion will sync.')){
       const next=await revise(entry,[],row.id);return open(next,next.lastChapterId);
     }
     if(action==='Replace in translations'){

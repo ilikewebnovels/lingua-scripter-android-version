@@ -5,6 +5,8 @@ import type { Project, Chapter } from '../types';
 import { book, merge, type Book, type Notes } from '../utils/bookSync';
 
 export interface ShelfEntry extends Project {
+  notesAt?:number;
+  readAt?:number;
   notes?: Notes;
   contents: { id: string; title: string }[];
   opened: number;
@@ -20,10 +22,37 @@ const database = openDB<Library>('lingua-reader', 1, {
   },
 });
 const sqlite = registerPlugin<{
-  access(args: {action:string;project?:string;id?:string;offset?:number;entry?:ShelfEntry;rows?:Chapter[]}): Promise<{
+  access(args: {action:string;trash?:Deletion[];replace?:boolean;project?:string;id?:string;offset?:number;entry?:ShelfEntry;rows?:Chapter[]}): Promise<{
+    trash:Deletion[];
+    files:string[];
     ready:boolean;entries:ShelfEntry[];row?:Chapter;rows:Chapter[];
   }>;
 }>('Library');
+export const recovery=(action:'backup'|'recover'|'snapshots',id?:string)=>serial(()=>sqlite.access({action,id}));
+export type Deletion={project:string;id:string;title?:string;time:number};
+export const trash=()=>serial(async()=>(await sqlite.access({action:'trash'})).trash);
+export const undelete=({project,id}:Deletion)=>serial(()=>sqlite.access({action:'undelete',project,id}));
+export async function importLibrary(books:Book[],replace=false,trash?:Deletion[]){
+  const entries=books.map(b=>({...b.project,opened:Date.now(),notes:b.notes,contents:b.chapters.map(({id,title})=>({id,title}))}));
+  if(native)return serial(async()=>{
+    await sqlite.access({action:'stageStart'});
+    const local=(await sqlite.access({action:'list'})).entries;
+    for(const [i,entry] of entries.entries()){
+      const project=entry.id,rows=books[i].chapters;
+      entry.profilePic=local.find(b=>b.id===project)?.profilePic;
+      await sqlite.access({action:'stage',project,entry});
+      for(let n=0;n<rows.length;n+=15)await sqlite.access({action:'stage',project,rows:rows.slice(n,n+15)});
+    }
+    await sqlite.access({action:'commit',replace,trash});
+  });
+  const tx=(await database).transaction(['shelf','chapters'],'readwrite');
+  for(const [i,entry] of entries.entries()){
+    if(replace){await tx.objectStore('chapters').delete(range(entry.id));await tx.objectStore('shelf').put(entry);}
+    else await tx.objectStore('shelf').add(entry);
+    for(const row of books[i].chapters)await tx.objectStore('chapters').add(row);
+  }
+  await tx.done;
+}
 async function sqlRows(project:string) {
   const rows:Chapter[]=[];
   for (;;) {
@@ -87,7 +116,7 @@ export async function snapshot(entry: ShelfEntry) {
   return { ...book(entry, await (await database).getAll('chapters', range(entry.id))), notes: entry.notes };
 }
 export async function saveNotes(entry: ShelfEntry, notes: Notes) {
-  const updated = { ...entry, notes };
+  const updated = { ...entry, notes,notesAt:Date.now() };
   if (native) return serial(async()=>{await sqlite.access({action:'save',project:entry.id,entry:updated});return updated;});
   await (await database).put('shelf', updated);
   return updated;
@@ -130,7 +159,7 @@ export async function openChapter(entry: ShelfEntry, index: number) {
     const project=entry.id;
     const {row:chapter}=await sqlite.access({action:'chapter',project,id:entry.contents[index].id});
     if(!chapter) throw Error('Chapter unavailable. Reimport the book.');
-    const current={...entry,lastChapterId:chapter.id,lastChapterTitle:chapter.title,opened:Date.now()};
+    const current={...entry,lastChapterId:chapter.id,lastChapterTitle:chapter.title,opened:Date.now(),readAt:Date.now()};
     await sqlite.access({action:'save',project,entry:current});
     return {current,chapter,index};
   });
