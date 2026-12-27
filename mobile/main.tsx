@@ -1,7 +1,8 @@
 import { useState, useRef, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from '@capacitor/app';
-import { BookOpen, Plus, ArrowLeft, ChevronRight, ChevronLeft, Moon, Sun, Languages, Share2, Trash2, Library, Search, ArrowUpRight } from 'lucide-react';
+import { BookOpen, Plus, ArrowLeft, ChevronRight, ChevronLeft, Moon, Sun, Languages, Library, List, Type, NotebookPen, Maximize, Minimize, X, RefreshCw, Settings2, QrCode } from 'lucide-react';
+import {Shelf} from './Shelf';
 import { list, openChapter, store, remove, snapshot, saveTranslation, type ShelfEntry } from './library';
 import { share, readFile } from './transfer';
 import { compatibleEndpoint, providers, defaults, complete, promptFor, context, models, memory, memoryId, payload, type Provider, type Options } from './translation';
@@ -29,12 +30,17 @@ function Reader() {
   const [live,stream]=useState('');
   const [spec,range]=useState('');
   const [replace,overwrite]=useState(false);
-  const [find,searchChapter]=useState('');
   const [preview,inspect]=useState<Book>();
   const [font,family]=useState(localStorage.font||'Georgia');
   const [color,tint]=useState(localStorage.ink||'');
   const [dual,split]=useState(false);
-  const [layout,view]=useState(localStorage.layout||'list');
+  const [tab,setTab]=useState('Library');
+  const [updateAvailable,setUpdateAvailable]=useState(false);
+  function changeTab(name:string){setTab(name);window.scrollTo(0,0);}
+  const [panel,openPanel]=useState('');
+  const [spacing,setSpacing]=useState(Number(localStorage.lineSpacing)||1.8);
+  const [margin,setMargin]=useState(Number(localStorage.pageMargin)||20);
+  const [paper,setPaper]=useState(localStorage.paper||'Ivory');
   const [focus,fullscreen]=useState(false);
   const [selection,selectText]=useState('');
   const [phrases,queue]=useState<{original:string;translation:string}[]>([]);
@@ -75,7 +81,7 @@ function Reader() {
   const reload=async()=>setBooks(await list());
   async function reopen(entry:ShelfEntry,id:string){
     const p=await openChapter(entry,entry.contents.findIndex(c=>c.id===id));
-    show(p);await reload();searchChapter('');selectText('');
+    show(p);await reload();selectText('');
   }
   const [autoGlossary, setAutoGlossary] = useState(localStorage.autoGlossary === 'true');
   const [mode, setMode] = useState(localStorage.glossaryMode === 'separate' ? 'separate' : 'same');
@@ -152,7 +158,6 @@ function Reader() {
   const polling = useRef(false);
   const picker = useRef<HTMLInputElement>(null);
   const swipe = useRef([0, 0]);
-  const recent = books[0];
   const { chapter, current, index = 0 } = page ?? {};
   useEffect(()=>{queue([]);selectText('');},[chapter?.id,current?.id]);
 
@@ -217,10 +222,14 @@ function Reader() {
   }
   function back() {
     if (busy) return;
+    const dialog=document.querySelector<HTMLDialogElement>('dialog[open]');
+    if(dialog){dialog.dispatchEvent(new Event('cancel'));return;}
     report('');
     if(focus) fullscreen(false);
     else if(preview)inspect(undefined);
     else if (editing) edit(false);
+    else if(panel)openPanel('');
+    else if(!page&&tab!=='Library')changeTab('Library');
     else if((dirty||draft)&&!confirm('Discard unsaved edits?'))return;
     else if (page) { draftChanged(false);setDirty(false);selectText(''); show(undefined); window.scrollTo(0, 0); }
     else void App.minimizeApp();
@@ -228,7 +237,7 @@ function Reader() {
   useEffect(() => {
     const sub = App.addListener('backButton', back);
     return () => { void sub.then(handle => handle.remove()); };
-  }, [busy, editing, page,dirty,draft,focus,preview]);
+  }, [busy, editing, page,dirty,draft,focus,preview,panel,tab]);
   function read(entry: ShelfEntry, position = Math.max(0, entry.contents.findIndex(c => c.id === entry.lastChapterId))) {
     if (!entry.contents[position]) return;
     if(draft&&!confirm('Discard unsaved chapter changes?'))return;
@@ -236,7 +245,7 @@ function Reader() {
       const next = await openChapter(entry, position);
       draftChanged(false);
       setBooks(prev => [next.current, ...prev.filter(b => b.id !== entry.id)]);
-      show(next); edit(false); source(false);selectText('');searchChapter('');range('');overwrite(false); window.scrollTo(0, 0);
+      show(next);openPanel(''); edit(false); source(false);selectText('');range('');overwrite(false); window.scrollTo(0, 0);
     });
   }
   const add = () => picker.current?.click();
@@ -247,38 +256,49 @@ function Reader() {
     const re=new RegExp('('+names.sort((a,b)=>b.length-a.length).map(n=>n.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|')+')','g');
     return text.split(re).map((s,i)=>i%2?<mark key={i}>{s}</mark>:s);
   };
-  return <main className={`${night?'night':''} ${focus?'focus':''}`}>
+  useEffect(()=>{
+    document.body.classList.toggle('panelOpen',!!panel||editing);
+    document.querySelector('.sheet')?.scrollTo(0,0);
+  },[panel,editing]);
+  useEffect(()=>{
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content',night?'#141821':'#f7f8fc');
+  },[night]);
+  return <main className={`${night?'night':''} ${focus?'focus':''} ${page?'reading '+paper:'home'}`}>
     <fieldset disabled={!!busy}>
-    {native && <div hidden={!!page}><Updates batch={batch.running}/></div>}
     {batch.message && <section>{batch.message}{batch.running && <button onClick={() => reader.status({ stop:true })}>Stop batch</button>}</section>}
     {!!progress.length&&<details><summary>Chapter progress · {progress.filter(r=>r.state==='Saved').length}/{progress.length} saved</summary><pre>{progress.map(r=>`${r.state||(batch.running?'Pending':'Unfinished')} · ${r.title}`).join('\n')}</pre></details>}
     {page && current && chapter ? <>
-      <header><button aria-label="Library" onClick={back}><ArrowLeft/></button><strong>{current.name}</strong>{theme}</header>
-      <input type="search" placeholder="Search chapters" value={find} onChange={e=>searchChapter(e.target.value)}/>
-      <select aria-label="Chapter" value={index} onChange={e => read(current, Number(e.target.value))}>
-        {current.contents.map((c, i) => (i===index||`${i+1}. ${c.title}`.toLowerCase().includes(find.toLowerCase()))&&<option value={i} key={c.id}>{i + 1}. {c.title}</option>)}
-      </select>
+      <header className="readingHead"><button aria-label="Library" onClick={back}><ArrowLeft/></button><strong>{current.name}</strong>{theme}<button aria-label="Focus mode" onClick={()=>fullscreen(true)}><Maximize size={19}/></button></header>
+      {(panel||editing)&&<button className="scrim" aria-label="Dismiss panel" onClick={back}/>}
+      <div className="sheet" role="dialog" aria-label={panel||'Translation'} hidden={!panel&&!editing}>
+      <header><strong>{panel||'Translation'}</strong><button aria-label="Close panel" onClick={back}><X/></button></header>
+      {panel==='Chapters'&&<Contents entry={current} index={index} go={i=>read(current,i)}/>}
+      <div hidden={panel!=='Display'}>
       <div className="tools">
         <button onClick={() => source(!original)} disabled={!chapter.translatedText}>{original || !chapter.translatedText ? 'Original' : 'Translation'} <ChevronRight size={14}/></button>
         {[-2, 2].map(n => <button key={n} onClick={() => {
           const value = Math.max(15, Math.min(35, size + n)); resize(value); localStorage.readerSize = String(value);
         }}>{n < 0 ? 'A−' : 'A+'}</button>)}
-        <button aria-label="Translate chapter" onClick={() => edit(!editing)}><Languages/></button>
+        <strong>{size}px</strong>
       </div>
-      <details><summary>Reading preferences</summary>
+      <div className="papers">{['White','Ivory','Sage','Night'].map(p=><button key={p} className={p} aria-pressed={night?p==='Night':paper===p} onClick={()=>{dark(p==='Night');localStorage.night=String(p==='Night');if(p!=='Night')setPaper(localStorage.paper=p);tint(localStorage.ink='');}}>Aa<span>{p}</span></button>)}</div>
+      <label>Line spacing · {spacing}<input type="range" min="1.3" max="2.5" step="0.1" value={spacing} onChange={e=>setSpacing(Number(localStorage.lineSpacing=e.target.value))}/></label>
+      <label>Page margins · {margin}px<input type="range" min="10" max="44" value={margin} onChange={e=>setMargin(Number(localStorage.pageMargin=e.target.value))}/></label>
         <select aria-label="Font" value={font} onChange={e=>family(localStorage.font=e.target.value)}>{['Georgia','serif','sans-serif','monospace','cursive'].map(f=><option key={f}>{f}</option>)}</select>
         <label>Text color<input type="color" value={color||'#202f2b'} onChange={e=>tint(localStorage.ink=e.target.value)}/></label>
         <button onClick={()=>tint(localStorage.ink='')}>Use theme color</button>
         <label><input type="checkbox" checked={dual} onChange={e=>split(e.target.checked)}/>Side by side</label>
         <label><input type="checkbox" checked={highlight} onChange={e=>mark(e.target.checked)}/>Highlight characters</label>
-        <button onClick={()=>fullscreen(true)}>Fullscreen reading</button>
-      </details>
+        <button onClick={()=>{openPanel('');fullscreen(true);}}>Focus mode</button>
+      </div>
+      <div hidden={panel!=='Book tools'}>
       <ChapterTools entry={current} row={chapter} open={reopen} target={target} run={run} dirty={dirty} draft={draft} changed={draftChanged}/>
       <NotesEditor key={`${current.id}:${revision}`} active={chapter.originalText} dirty={setDirty} notes={current.notes} save={notes => run('Saving notes', async () => {
         const updated = await saveNotes(current, notes);
         setDirty(false);
         show(p => p && ({ ...p, current: { ...p.current, notes: updated.notes } })); setBooks(await list()); report('Book notes saved.');
       })}/>
+      </div>
       {editing && <form onSubmit={e => {
         e.preventDefault();
         if(draft||dirty)return report('Save your chapter and notes first.');
@@ -370,13 +390,16 @@ function Reader() {
             track(rows.map(r=>({id:r.id,title:r.title,state:''})));setBatch({ running:true, message:'Starting batch' }); edit(false);
           })}>Start background batch</button></>}
       </form>}
-      {focus&&<button className="leave" onClick={()=>fullscreen(false)}>Exit fullscreen</button>}
-      <article onTouchStart={e => { swipe.current = [e.touches[0].clientX, e.touches[0].clientY]; }} onTouchEnd={e => {
+      </div>
+      {focus&&<button className="leave" aria-label="Exit focus mode" onClick={()=>fullscreen(false)}><Minimize size={18}/></button>}
+      <article style={{paddingInline:margin}} onTouchStart={e => { swipe.current = [e.touches[0].clientX, e.touches[0].clientY]; }} onTouchEnd={e => {
         const t = e.changedTouches[0], dx = t.clientX - swipe.current[0];
         if (Math.abs(dx) > 85 && Math.abs(t.clientY - swipe.current[1]) < 40 && !window.getSelection()?.toString()) read(current, index + (dx < 0 ? 1 : -1));
       }}>
         <small>Chapter {index + 1} of {current.contents.length}</small><h1>{chapter.title}</h1>
-        <div className={dual?'dual':''} style={{fontSize:size,fontFamily:font,color:color||undefined}}>{dual?<><span>{render(chapter.originalText)}</span><span>{render(chapter.translatedText)}</span></>:render(original?chapter.originalText:chapter.translatedText||chapter.originalText)}</div>
+        {chapter.translatedText&&!dual&&!focus&&<button className="sourceSwitch" onClick={()=>source(!original)}><Languages size={16}/>{original?'Original':'Translation'} <RefreshCw size={14}/></button>}
+        <div className={dual?'dual':''} style={{fontSize:size,fontFamily:font,lineHeight:spacing,color:color||undefined}}>{dual?<><span>{render(chapter.originalText)}</span><span>{render(chapter.translatedText)}</span></>:render(original?chapter.originalText:chapter.translatedText||chapter.originalText)}</div>
+        <section className="chapterEnd"><button disabled={!index} onClick={()=>read(current,index-1)}><ChevronLeft size={18}/>Previous</button><button className="primary" disabled={index+1===current.contents.length} onClick={()=>read(current,index+1)}>Next chapter<ChevronRight size={18}/></button></section>
       </article>
       {(selection||phrases.length>0)&&<aside className="quick">
         {selection&&<section><button onClick={()=>{queue([...phrases,chapter.originalText.includes(selection)?{original:selection,translation:''}:{original:'',translation:selection}]);selectText('');window.getSelection()?.removeAllRanges();}}>Add selected phrase</button><button onClick={()=>selectText('')}>Dismiss</button></section>}
@@ -397,54 +420,39 @@ function Reader() {
         const updated=await saveNotes(current,{...notes,glossary});queue([]);
         await reopen(updated,chapter.id);refreshNotes(r=>r+1);
       })}>Save terms</button></section>}</aside>}
-      <footer><button disabled={!index} onClick={() => read(current, index - 1)}><ChevronLeft/>Previous</button>
-        <button onClick={back} aria-label="Books"><Library/></button>
-        <button disabled={index + 1 === current.contents.length} onClick={() => read(current, index + 1)}>Next<ChevronRight/></button></footer>
+      {!focus&&<footer className="readerDock">
+        <div className="readingProgress"><span style={{width:`${100*(index+1)/current.contents.length}%`}}/></div>
+        <button onClick={()=>openPanel('Chapters')}><List size={22}/>Chapters</button>
+        <button onClick={()=>openPanel('Display')}><Type size={22}/>Display</button>
+        <button onClick={()=>openPanel('Book tools')}><NotebookPen size={22}/>Book tools</button>
+        <button onClick={()=>edit(true)}><Languages size={22}/>Translate</button>
+      </footer>}
     </> : <>
-      <header><BookOpen/><strong>Lingua Scripter</strong>{theme}<button className="primary" onClick={add} aria-label="Import book"><Plus/></button></header>
+      <header className="homeHead"><span className="brand"><BookOpen size={22}/></span><strong>Lingua Scripter</strong>{theme}<button className="primary" onClick={add} aria-label="Import book" disabled={!!preview}><Plus size={22}/></button></header>
       <input hidden type="file" ref={picker} accept=".txt,.epub,.json,text/plain,application/epub+zip,application/json" onChange={e => {
         const file = e.target.files?.[0]; e.target.value = '';
         if (file) void run('Importing book', async () => {
           const data = await readFile(file);
-          if(data&&/\.json$/i.test(file.name)){await store(data);await reload();filter('');}
-          else if(data)inspect(data);
+          if(data&&/\.json$/i.test(file.name)){await store(data);await reload();filter('');changeTab('Library');}
+          else if(data){inspect(data);window.scrollTo(0,0);}
         });
       }}/>
-      <h1>My library</h1>
+      <h1>{preview?'Import book':tab==='Library'?'My library':tab}</h1>
       {preview&&<ImportPreview key={preview.project.id} data={preview} books={books} cancel={()=>inspect(undefined)} save={data=>run('Saving chapters',async()=>{
         const dest=books.find(b=>b.id===data.project.id);
         if(dest){const rows=(await snapshot(dest)).chapters;const last=rows[rows.length-1].chapterNumber;await revise(dest,data.chapters.map((c,i)=>({...c,chapterNumber:last+i+1})));}
         else await store(data);
-        inspect(undefined);await reload();filter('');
+        inspect(undefined);await reload();filter('');changeTab('Library');
       })}/>}
-      <LibraryTools books={books} run={run} reload={reload}/>
-      <button className="hero" onClick={() => recent ? read(recent) : add()}>
-        <small>{recent ? 'Continue reading' : 'Your first book'}</small>
-        <b>{recent?.name ?? 'Bring a story along.'}</b>
-        <span>{recent?.lastChapterTitle ?? 'Import EPUB, TXT or a PC book'} <ArrowUpRight/></span>
-      </button>
-      {recent && <><label className="search"><Search/><input placeholder="Search your books" value={search} onChange={e => filter(e.target.value)}/></label>
-        <h2>On this device</h2></>}
-      <select aria-label="Library layout" value={layout} onChange={e=>view(localStorage.layout=e.target.value)}>{['list','grid','carousel'].map(l=><option key={l}>{l}</option>)}</select>
-      <div className={layout}>{books.filter(b => b.name.toLowerCase().includes(search.toLowerCase())).map(b => <section key={b.id}>
-        <button className="book" onClick={() => read(b)}>
-          <i>{b.profilePic?.startsWith('data:image/')?<img alt="" src={b.profilePic}/>:b.name[0]}</i><span><strong>{b.name}</strong><br/>{b.contents.length} chapters</span>
-        </button>
-        <button aria-label={`Sync ${b.name}`} onClick={() => void run('Preparing file', async () => share(await snapshot(b)))}><Share2/></button>
-        <button aria-label={`Delete ${b.name}`} onClick={() => {
-          if (confirm(`Move ${b.name} to the 30-day recycle bin? This deletion will synchronize.`)) void run('Deleting', async () => { await remove(b.id); setBooks(await list()); });
-        }}><Trash2 size={18}/></button>
-      </section>)}</div>
-      <aside><h2>Book sync</h2>
-        {native&&<details><summary>Google Drive · manual file sync</summary><fieldset disabled={batch.running||!!preview}>
-          <p>Choose the latest private sync file, then share the merged copy to Drive. Wait for upload before switching devices. Files contain plain text.</p>
-          <button onClick={()=>void run('Preparing file',()=>driveSync())}>Create first sync file</button>
-          <label>Merge latest file<input type="file" accept=".json,application/json" onChange={e=>{
-            const file=e.target.files?.[0];e.target.value='';
-            if(file&&confirm('Merge this trusted file, including settings and deletions?'))void run('Merging',async()=>{try{await driveSync(file);location.reload();}finally{await reload();}});
-          }}/></label></fieldset></details>}
-        {native && <><p>Enable library sharing on Windows. Scan once, then press Sync Now to transfer changes. Keep both clocks accurate.</p>
-          {!pair&&<><label>Scan PC QR code<input type="file" accept="image/*" capture="environment" onChange={e=>{
+      {!preview&&tab==='Library'&&<Shelf books={books} read={read} add={add} search={search} filter={filter}
+        share={b=>void run('Preparing file',async()=>share(await snapshot(b)))}
+        remove={b=>{if(confirm(`Move ${b.name} to the 30-day recycle bin? This deletion will synchronize.`))void run('Deleting',async()=>{await remove(b.id);await reload();});}}/>}
+      <div hidden={!!preview||tab!=='Tools'} className="libraryTools">
+        <LibraryTools books={books} run={run} reload={reload}/>
+      </div>
+      {!preview&&tab==='Sync'&&<>
+        {native && <aside className="syncCard"><h2><QrCode size={23}/>Windows library</h2><p>Enable library sharing on Windows and connect both devices to the same Wi-Fi. Keep both clocks accurate.</p>
+          {!pair&&<><label className="scan"><QrCode size={20}/>Scan PC QR code<input type="file" accept="image/*" capture="environment" onChange={e=>{
             const file=e.target.files?.[0];e.target.value='';if(file)void run('Reading QR code',async()=>rememberPair(await scanPair(file)));
           }}/></label><input type="password" autoComplete="off" value={code} onChange={e=>setCode(e.target.value)} placeholder="Or paste private pairing code"/>
           <button disabled={!code.trim()} onClick={()=>void run('Pairing',()=>rememberPair(code))}>Pair device</button></>}
@@ -452,12 +460,42 @@ function Reader() {
           <button className="primary" disabled={batch.running||!!preview} onClick={()=>void syncNow()}>Sync Now</button>
           <button onClick={()=>void run('Disconnecting',()=>rememberPair(''))}>Forget PC</button>
           {checked&&<p>Last checked {checked}</p>}
-          {pair.startsWith('library:')&&localStorage.lastLibrarySync&&<p>Last synchronized {new Date(Number(localStorage.lastLibrarySync)).toLocaleString()}</p>}</>}</>}
-        <p>For manual transfer, export a PC book and tap + to import. Use the share icon to send changes back. Files contain plain text.</p>
-        <button className="primary" onClick={add}><Plus size={18}/>Import file</button></aside>
+          {pair.startsWith('library:')&&localStorage.lastLibrarySync&&<p>Last synchronized {new Date(Number(localStorage.lastLibrarySync)).toLocaleString()}</p>}</>}</aside>}
+        <aside><h2>File transfer</h2>
+        {native&&<details><summary>Google Drive · manual file sync</summary><fieldset disabled={batch.running||!!preview}>
+          <p>Choose the latest private sync file, then share the merged copy to Drive. Wait for upload before switching devices. Files contain plain text.</p>
+          <button onClick={()=>void run('Preparing file',()=>driveSync())}>Create first sync file</button>
+          <label>Merge latest file<input type="file" accept=".json,application/json" onChange={e=>{
+            const file=e.target.files?.[0];e.target.value='';
+            if(file&&confirm('Merge this trusted file, including settings and deletions?'))void run('Merging',async()=>{try{await driveSync(file);location.reload();}finally{await reload();}});
+          }}/></label></fieldset></details>}
+        <p>Import a PC book file or choose Share book file from a book’s menu. Files contain plain text.</p>
+        <button className="primary" onClick={add}><Plus size={18}/>Import file</button></aside></>}
+      {!preview&&<nav className="homeDock" aria-label="Main navigation">
+        <button aria-current={tab==='Library'?'page':undefined} onClick={()=>changeTab('Library')}><Library size={23}/>Library</button>
+        <button aria-current={tab==='Sync'?'page':undefined} onClick={()=>changeTab('Sync')}><RefreshCw size={23}/>Sync</button>
+        <button aria-current={tab==='Tools'?'page':undefined} onClick={()=>changeTab('Tools')}><Settings2 size={23}/>Tools{updateAvailable&&<span className="updateDot" aria-label="Update available"/>}</button>
+      </nav>}
     </>}
+    {native&&<aside hidden={!!page||!!preview||tab!=='Tools'}><h2>Application updates</h2><Updates batch={batch.running} notify={setUpdateAvailable}/></aside>}
     </fieldset>
     {(message || busy) && <div role="status">{busy ? `${busy}…` : message}{live&&<pre ref={el=>{if(el)el.scrollTop=el.scrollHeight;}}>{live}</pre>}{(scanning.current||busy==='Translating chapter')&&<button onClick={()=>{cancelled.current=true;scanning.current?.abort();if(native)void reader.stop();}}>Stop</button>}{message&&!busy&&<button onClick={() => report('')}>Dismiss</button>}</div>}
   </main>;
+}
+function Contents({entry,index,go}:{entry:ShelfEntry;index:number;go:(i:number)=>void}){
+  const [query,setQuery]=useState('');
+  const [offset,setOffset]=useState(Math.max(0,index-2));
+  const term=query.trim().toLowerCase();
+  const rows=entry.contents.map((c,i)=>({c,i})).filter(({c,i})=>`${i+1}. ${c.title}`.toLowerCase().includes(term));
+  const limit=40;
+  const move=(start:number)=>{setOffset(start);document.querySelector('.sheet')?.scrollTo(0,0);};
+  const pager=<section>
+    <button disabled={!offset} aria-label="Earlier chapters" onClick={()=>move(Math.max(0,offset-limit))}><ChevronLeft/></button>
+    <span>{offset+1}–{Math.min(rows.length,offset+limit)} of {rows.length}</span>
+    <button disabled={offset+limit>=rows.length} aria-label="Later chapters" onClick={()=>move(offset+limit)}><ChevronRight/></button>
+  </section>;
+  return <div><input type="search" placeholder="Search chapter number or title" value={query} onChange={e=>{setQuery(e.target.value);move(0);}}/>
+    {!rows.length?<p>No chapters found.</p>:<>{pager}<div className="chapterList">{rows.slice(offset,offset+limit).map(({c,i})=><button key={c.id} aria-current={i===index?'true':undefined} onClick={()=>go(i)}><span>{i+1}</span>{c.title}</button>)}</div>{pager}</>}
+  </div>;
 }
 createRoot(document.getElementById('root')!).render(<Reader/>);

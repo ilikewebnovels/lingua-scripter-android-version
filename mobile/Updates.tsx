@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 type Status = {current: string; version?: string; ready?: boolean; permission?: boolean};
 const updates = registerPlugin<{check(options: {download: boolean; install?: string}): Promise<Status>}>('Updates');
 
-export function Updates({batch}: {batch: boolean}) {
+export function Updates({batch,notify}: {batch: boolean;notify:(available:boolean)=>void}) {
   const [status, setStatus] = useState<Status>();
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
@@ -16,6 +16,7 @@ export function Updates({batch}: {batch: boolean}) {
     try {
       const result = await updates.check({download: manual, install});
       setStatus(result);
+      notify(!!result.version);
       setNote(result.permission ? 'Allow installs from Lingua Scripter, then return and tap Install again.' :
         manual && !result.version ? 'Up to date.' : '');
     } catch (e) {

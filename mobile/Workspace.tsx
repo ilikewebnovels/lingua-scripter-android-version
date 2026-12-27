@@ -12,13 +12,13 @@ export function LibraryTools({books,run,reload}:{books:ShelfEntry[];run:Run;relo
   const [files,show]=useState<string[]>([]);
   const [deleted,bin]=useState<Deletion[]>([]);
   const [ratio,change]=useState(4);
-  return <details><summary>Library tools</summary><aside>
+  return <><aside><h2>Library</h2>
     <button onClick={()=>run('Creating book',async()=>{const name=prompt('New novel name');if(name?.trim()){await store(blank(name));await reload();}})}>Create book</button>
-    <label>Approximate characters per token<input type="number" min="1" max="10" step="0.1" value={ratio} onChange={e=>change(Number(e.target.value))}/></label>
+    <details><summary>Token estimate settings</summary><label>Approximate characters per token<input type="number" min="1" max="10" step="0.1" value={ratio} onChange={e=>change(Number(e.target.value))}/></label></details>
     <button disabled={ratio<1} onClick={()=>run('Counting',async()=>{
       const lines=[];for(const b of books)lines.push(b.name+'\n'+stats((await snapshot(b)).chapters,ratio));set(lines.join('\n\n'));
     })}>Statistics · {books.length} books · {books.reduce((n,b)=>n+b.contents.length,0)} chapters</button>
-    {summary&&<pre>{summary}</pre>}
+    {summary&&<pre>{summary}</pre>}</aside><aside><h2>Backup & recovery</h2>
     {native&&<><button onClick={()=>run('Loading',async()=>{const items=(await trash()).filter(t=>t.title);bin(items);set(items.length?'Choose an item to restore':'Recycle bin empty');})}>Recycle bin · 30 days</button>
     {deleted.map(t=><button key={t.project+'/'+t.id} onClick={()=>run('Restoring',async()=>{await undelete(t);bin([]);await reload();})}>Restore {t.title}</button>)}</>}
     {native&&<><button onClick={()=>run('Saving',async()=>{await recovery('backup');set('SQLite snapshot saved on this phone.');})}>Save local SQLite snapshot</button>
@@ -42,7 +42,7 @@ export function LibraryTools({books,run,reload}:{books:ShelfEntry[];run:Run;relo
         }await importLibrary(incoming);}finally{await reload();}
       });
     }}/></label>
-  </aside></details>;
+  </aside></>;
 }
 export function ImportPreview({data,books,save,cancel}:{data:Book;books:ShelfEntry[];save:(data:Book)=>void;cancel:()=>void}){
   const [spec,set]=useState(''),[dest,to]=useState(''),[titles,edit]=useState<Record<string,string>>({});
