@@ -206,7 +206,7 @@ function Reader() {
     if(batch.running||preview||!pair)return;
     await run('Synchronizing library',async()=>{
       if(pair.startsWith('library:')){
-        const count=await syncLibrary(pair.slice(8));
+        const count=await syncLibrary(pair.slice(8),setBusy);
         localStorage.lastLibrarySync=String(Date.now());
         alert(`Synchronized ${count} books. The library will refresh.`);
         location.reload();

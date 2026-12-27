@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { book, decode, merge } from '../utils/bookSync';
+import { book, decode, merge, cleanNotes, type Notes } from '../utils/bookSync';
 import { store, openChapter, list, saveTranslation, snapshot, remove } from '../mobile/library';
 import { applyBatch, batchRows, saveNotes } from '../mobile/library';
 import { combine } from '../mobile/sync';
@@ -10,6 +10,15 @@ import { defaults, payload, memoryId } from '../mobile/translation';
 import { blank, selectRows, restoreBooks, stats } from '../mobile/tools';
 import { revise } from '../mobile/library';
 import {exchangeBooks} from '../mobile/librarySync';
+
+test('legacy Windows characters preserve pronouns and tolerate unknown fields',()=>{
+  const character={id:'a',name:'A',translatedName:'B',gender:null,pronouns:null};
+  const parse=(pronouns:unknown)=>cleanNotes({glossary:[],characters:[{...character,pronouns}]} as unknown as Notes).characters[0];
+  assert.deepEqual(parse(null),{...character,gender:'',pronouns:''});
+  assert.equal(parse(['she','her']).pronouns,'she/her');
+  assert.equal(parse('they/them').pronouns,'they/them');
+  assert.throws(()=>parse(['she',{}]),/Invalid book notes/);
+});
 
 test('incomplete transfer never returns a partial library for import',async()=>{
   const b=blank('Missing chapter'),row=b.chapters[0];

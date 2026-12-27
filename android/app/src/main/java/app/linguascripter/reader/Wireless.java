@@ -42,7 +42,7 @@ final class Wireless {
         HttpsURLConnection conn = (HttpsURLConnection)new URL("https://"+pair[0]+":39471/book").openConnection();
         try {
             conn.setSSLSocketFactory(context.getSocketFactory()); conn.setInstanceFollowRedirects(false);
-            conn.setConnectTimeout(7000); conn.setReadTimeout(60000);
+            conn.setConnectTimeout(10000); conn.setReadTimeout(180000);
             conn.setRequestProperty("Authorization", "Bearer " + pair[2]);
             conn.setRequestProperty("Content-Type", "application/json");
             conn.setRequestProperty("Accept", "application/json");
@@ -53,6 +53,8 @@ final class Wireless {
             try (OutputStream out = conn.getOutputStream()) {
                 out.write(payload);
             }
+            int status=conn.getResponseCode();
+            if(status!=200)throw new HttpRetryException("PC rejected sync",status);
             return new JSObject(read(conn).toString());
         } finally {
             conn.disconnect();

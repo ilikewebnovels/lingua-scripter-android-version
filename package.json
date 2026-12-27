@@ -1,6 +1,6 @@
 {
   "name": "lingua-scripter-android",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "Offline Android reader and translator with SQLite storage and desktop sync",
   "type": "module",
   "scripts": {

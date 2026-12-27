@@ -60,7 +60,8 @@ function applySettings(meta:Meta,profiles:Profile[]){
   localStorage.aiProfiles=JSON.stringify(profiles);
 }
 type Exchange=(request:object)=>Promise<Meta&{rows?:Chapter[]}>;
-export async function exchangeBooks(local:Book[],meta:Partial<Meta>,send:Exchange){
+export async function exchangeBooks(local:Book[],meta:Partial<Meta>,send:Exchange,progress:(text:string)=>void=()=>{}){
+  progress('Connecting to PC');
   const remote=await send({action:'begin'});
   if(remote.format!=='lingua-sync-1'||!remote.id)throw Error('Enable entire-library sharing on PC.');
   const id=remote.id,rows=new Map<string,Chapter>();
@@ -70,11 +71,17 @@ export async function exchangeBooks(local:Book[],meta:Partial<Meta>,send:Exchang
     if((remote.versions[key(c)]??-1)<c.updatedAt)uploads.push(c);
   }
   let count=0;
-  for(let n=0;n<uploads.length;n+=20)await send({action:'upload',id,index:count++,rows:uploads.slice(n,n+20)});
+  for(let n=0;n<uploads.length;n+=20){
+    progress(`Uploading chapters · ${n} of ${uploads.length}`);
+    await send({action:'upload',id,index:count++,rows:uploads.slice(n,n+20)});
+  }
+  progress('Merging library on PC');
   const merged=await send({action:'commit',id,count,meta});
   if(merged.id!==id||merged.format!==remote.format)throw Error('Sync interrupted. Retry.');
+  const notes=new Map(merged.projects.map(({id})=>[id,cleanNotes({glossary:merged.glossaries[id]||[],characters:merged.characterDBs[id]||[]})]));
   const missing=Object.keys(merged.versions).filter(k=>rows.get(k)?.updatedAt!==merged.versions[k]);
   for(let n=0;n<missing.length;n+=20){
+    progress(`Downloading chapters · ${n} of ${missing.length}`);
     const keys=missing.slice(n,n+20),page=await send({action:'read',id,keys});
     if(page.id!==id||page.rows?.length!==keys.length)throw Error('Incomplete chapter transfer. Retry.');
     for(const [i,c] of page.rows.entries()){
@@ -93,7 +100,7 @@ export async function exchangeBooks(local:Book[],meta:Partial<Meta>,send:Exchang
     const chapters=groups.get(p.id);
     if(!chapters)continue;
     const b=book(p,chapters);Object.assign(b.project,{readAt:p.readAt,notesAt:p.notesAt});
-    b.notes=cleanNotes({glossary:merged.glossaries[p.id]||[],characters:merged.characterDBs[p.id]||[]});
+    b.notes=notes.get(p.id);
     books.push(b);groups.delete(p.id);
   }
   if(groups.size)throw Error('Missing project. Retry.');
@@ -110,9 +117,16 @@ async function localData(){
     presets:profiles.filter(p=>p.provider!=='OpenAI-compatible').map(p=>({name:p.name,settings:{provider:p.provider.toLowerCase(),model:p.model,targetLanguage:p.target,sourceLanguage:p.options.source}}))};
   return {local,meta,profiles};
 }
-export async function syncLibrary(pair:string){
+export async function syncLibrary(pair:string,progress:(text:string)=>void){
+  let stage='Reading phone library';
+  const update=(message:string)=>{stage=message;progress(message);};
+  update(stage);
   const {local,meta,profiles}=await localData();
-  const {books,merged}=await exchangeBooks(local,meta,data=>reader.exchange({pair,data}) as unknown as ReturnType<Exchange>);
+  const {books,merged}=await exchangeBooks(local,meta,async data=>{
+    try{return await (reader.exchange({pair,data}) as unknown as ReturnType<Exchange>);}
+    catch(e){throw Error(`${stage}: ${e instanceof Error?e.message:String(e)}`);}
+  },update);
+  update('Saving library on phone');
   await importLibrary(books,true,merged.trash);
   applySettings(merged,profiles);
   return books.length;

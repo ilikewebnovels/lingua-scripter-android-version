@@ -145,6 +145,10 @@ public class ReaderPlugin extends Plugin {
     @PluginMethod public void exchange(PluginCall call) {
         new Thread(() -> {
             try { call.resolve(Wireless.exchange(call.getData())); }
+            catch(java.net.HttpRetryException e) { call.reject(e.responseCode()==403 ? "Pairing expired. Forget PC and scan the new QR code." : "PC rejected sync ("+e.responseCode()+"). Keep both libraries open without editing and retry."); }
+            catch(javax.net.ssl.SSLException e) { call.reject("Could not verify the PC connection. Check device clocks and pair again."); }
+            catch(java.net.SocketTimeoutException e) { call.reject("PC timed out. Keep both devices awake on the same Wi-Fi and retry."); }
+            catch(java.net.SocketException e) { call.reject("PC connection failed. Check sharing, Wi-Fi and Windows Firewall."); }
             catch(Exception e) { call.reject("Sync failed. Check pairing, network and book versions."); }
         }).start();
     }

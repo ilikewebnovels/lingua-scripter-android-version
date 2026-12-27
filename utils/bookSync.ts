@@ -6,7 +6,12 @@ export function cleanNotes(notes: Notes): Notes {
   const str = (s: unknown) => { if (typeof s !== 'string') throw Error('Invalid book notes'); return s; };
   return {
     glossary: notes.glossary.map(t => ({ original: str(t.original), translation: str(t.translation) })),
-    characters: notes.characters.map(c => ({ id: str(c.id), name: str(c.name), translatedName: str(c.translatedName), gender: str(c.gender), pronouns: str(c.pronouns) })),
+    characters: notes.characters.map(c => ({
+      id: str(c.id), name: str(c.name), translatedName: str(c.translatedName),
+      // Older desktop character scans sometimes returned null or a list of pronouns.
+      gender: str(c.gender ?? ''),
+      pronouns: Array.isArray(c.pronouns) ? c.pronouns.map(str).join('/') : str(c.pronouns ?? ''),
+    })),
   };
 }
 const validId = (id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z0-9-]{1,80}$/.test(id);
